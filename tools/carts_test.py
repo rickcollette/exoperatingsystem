@@ -13,7 +13,6 @@ usage: carts_test.py [name ...]      (default: all)
 The CAR header's type selects Altirra's cartridge emulation. Needs what
 tools/emu.py needs.
 """
-import shutil
 import sys
 from pathlib import Path
 
@@ -45,14 +44,11 @@ def run(name):
     data = car.read_bytes()
     if data[:4] != b'CART' or int.from_bytes(data[4:8], 'big') != ctype:
         return ['%s is not a CAR image of type %d' % (car, ctype)]
-    tree = OUT / (name + '-tree')
-    shutil.rmtree(tree, ignore_errors=True)
-    tree.mkdir(parents=True)
-    (tree / 'WRITE.IN').write_bytes(PAYLOAD)
-    (tree / 'EOSAUTO.BAT').write_bytes(emu.atascii(['COPY WRITE.IN WRITE.OUT',
-                                                     'TYPE CAR:ALIASES.INI']))
     atr = OUT / (name + '.atr')
-    emu.mkatr(atr, tree, ['EOSAUTO.BAT', 'WRITE.IN'], 92160)
+    sdfs.build(str(atr), 720, 128, {
+        'WRITE.IN': PAYLOAD,
+        'autoexec.bat': emu.atascii(['CP WRITE.IN write.out', 'TYPE CAR:aliases.ini']),
+    }, eosfs=True)
     mem = OUT / (name + '.bin')
     mem.unlink(missing_ok=True)
     cmds = ['bp $%04X ".writemem %s 0 L10000; g"' % (label(labels, 'k_prompt'), emu.win(mem))]
@@ -67,18 +63,18 @@ def run(name):
         m2 = T.wait_dump(mem, 60)
         if m2 is not None:
             mem.unlink()
-            emu.type_line(wid, 'TYPE WRITE.OUT')
+            emu.type_line(wid, 'type write.out')
             m2 = T.wait_dump(mem, 60)
         emu.screenshot(OUT / (name + '.png'))
     first, after = T.screen(m), T.screen(m2) if m2 else []
     check = T.check
     check(T.word(m, 0x0A) == 0x0A3A, 'DOSVEC $%04X' % T.word(m, 0x0A), e)
-    check(any('EOS' in s and 'Extendable' in s for s in first), 'no EOS banner', e)
-    check('XCOPY=COPY /R' in first, 'CAR:ALIASES.INI not read', e)
+    check(any(s.startswith('EOS v') for s in first), 'no EOS banner', e)
+    check('XCOPY=COPY /R' in first, 'CAR:aliases.ini not read', e)
     check('CART WRITE OK' in after, 'WRITE.OUT not read after the warm reset', e)
     vol = sdfs.Volume(str(atr))
     files = dict((n, en.get('data')) for n, en in vol.check())
-    check(not vol.errors and files.get('/WRITE.OUT') == PAYLOAD, 'D1:WRITE.OUT on the host', e)
+    check(not vol.errors and files.get('/write.out') == PAYLOAD, 'D1:write.out on the host', e)
     return e
 
 

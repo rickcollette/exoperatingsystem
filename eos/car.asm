@@ -512,6 +512,10 @@ back    ldx cr_x
 * ---- 10 first, 6 next: the directory, entry by entry into dentry --------------
 ca_first jsr ca_path
         bcs cf_ret
+        lda PORTB
+        pha
+        and #$FE
+        sta PORTB
         ldx #10                ; the directory's name for listings: MAIN
 cf0     lda mainnm,x
         sta dir_name,x
@@ -519,6 +523,8 @@ cf0     lda mainnm,x
         bpl cf0
         lda #0                 ; dir_name is native and NUL ended
         sta dir_name+11
+        pla
+        sta PORTB
         jsr count
         jsr newslot
         bcs cf_ret

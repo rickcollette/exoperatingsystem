@@ -44,6 +44,56 @@ LBUF    equ COMTAB+CT_LBUF
         jmp cond_next          ; $A051 next conditional command, if selected
         jmp subst              ; $A054 shell variable substitution
         jmp dk_default         ; $A057 default command editor/history
+        jmp dk_rebase          ; $A05A L2 bank assignment changed
+        jmp cio_find           ; $A05D D: mode 36 PATH search
+
+* The CIO name begins with D. D: means CURDEV; D1:/DCAR: retain their
+* explicit device. First preserve exact EOSFS case, then try the shell's
+* lowercase convention for bare legacy names.
+cio_find lda ICBALZ
+        sta fadr
+        lda ICBALZ+1
+        sta fadr+1
+        ldy #1
+        lda (fadr),y
+        cmp #':'
+        bne cf_copy
+        iny
+cf_copy ldx #0
+cf_loop lda (fadr),y
+        beq cf_end
+        cmp #EOL
+        beq cf_end
+        cmp #'>'                ; SDX path syntax at the CIO boundary
+        beq cf_sep
+        cmp #BSLASH
+        bne cf_store
+cf_sep  lda #'/'
+cf_store sta CP_NAME,x
+        inx
+        iny
+        cpx #63
+        bcc cf_loop
+        lda #182
+        rts
+cf_end  lda #EOL
+        sta CP_NAME,x
+        lda #$80
+        sta dc_st              ; CP try preserves exact filename case
+        jsr farcall
+        dta b(BK_CP),a(CP_FIND)
+        bcc cf_found
+        lda #0
+        sta dc_st
+        jsr farcall
+        dta b(BK_CP),a(CP_FIND)
+        bcc cf_found
+        lda #170
+        rts
+cf_found lda #0
+        sta dc_st
+        lda #1
+        rts
 
 * eos_drv: _EOSDRV, the .SYS stubs of EOS's own extensions: A = 0
 * COMEXE (.EXE through X), 1 RUNEXT (rx.icl), 2 DOSKEY (dk.icl), 3 RAMDISK,
@@ -217,8 +267,8 @@ fd_open6 lda #$80
         sta fd_nf
 fd_o0   lda mode
         jsr fd_mmode
-        jsr farcall            ; the volume name and the sector size
-        dta b(BK_LIB),a(L_GEFINA)
+        jsr fd_parse           ; the volume name and the sector size
+        bcs fo_fail
         lda device
         sta fd_dev
         ldy #19                ; kd_check
@@ -238,8 +288,8 @@ fo3     lda path+6,x
         beq fo4
         inx
 fo4     stx fd_shf
-        jsr farcall            ; the first entry
-        dta b(BK_LIB),a(L_GEFINA)
+        jsr fd_parse           ; kd_check overwrites the path
+        bcs fo_fail
         ldy #10                ; kd_first
         jsr jkernel
         sta fd_have
@@ -257,12 +307,21 @@ fo5     lda file_id
         bmi fo6
         lda #1                 ; short: no header
 fo6     sta fd_st
+        lda #1                 ; OPEN success, even when fd_mode bit 7 is set
         rts
 fo_fail bit fd_nf
         bmi fo_err
         jsr farcall
         dta b(BK_LIB),a(L_FAIL)
 fo_err  cmp #0                 ; (N=1)
+        rts
+fd_parse bit fd_nf
+        bmi fo_cio
+        jsr farcall
+        dta b(BK_LIB),a(L_GEFINA)
+        rts
+fo_cio  jsr farcall
+        dta b(BK_LIB),a(L_GECIO)
         rts
 
 * fd_close: the directory is closed
@@ -320,6 +379,10 @@ h1      lda fd_vol,x
         jsr put
         ldy #dirhtxt-texts     ; Directory:
         jsr text0
+        lda PORTB
+        pha
+        and #$FE
+        sta PORTB
         ldx #0
 h2      lda dir_name,x
         beq h3
@@ -327,7 +390,9 @@ h2      lda dir_name,x
         inx
         cpx #EOS_NAME_MAX
         bcc h2
-h3      lda #EOL
+h3      pla
+        sta PORTB
+        lda #EOL
         jsr put
         lda #EOL
         jsr put

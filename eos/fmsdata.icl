@@ -1,19 +1,16 @@
-* DSK: file system data, uninitialised RAM under the OS ROM ($C200 up): the
-* FMS runs with the ROM off (fms.asm f_initz clears it). The SIO buffer is
+* DSK: file system data, uninitialised RAM under the OS ROM. The FMS runs
+* with the ROM off. The SIO buffer is
 * in main RAM (fms_sbuf.icl), as SIO runs with the ROM on. Included at the
 * end of kernel.asm.
 
 NDRV    equ 15                 ; D1: ... D15:
 NFCB    equ 8                  ; files open at once on DSK:
 NFCB1   equ NFCB+1             ; + one control block for internal directory reads
-NBUF    equ 7                  ; fixed: v2/shell state reaches $C7A7
+NBUF    equ 7                  ; buffers at BF_DATA and BF_DAT2
 SECMAX  equ 512
 
 * ---- drives, indexed by unit-1 ----------------------------------------
-dv_szlo .ds NDRV               ; sector size, 0 = not mounted
-dv_szhi .ds NDRV
-dv_shf  .ds NDRV               ; log2 of the sector size: 7, 8 or 9
-dv_ments .ds NDRV              ; extents per list sector: 31, 63, 127
+dv_geom .ds NDRV               ; 0/1/2 = 128/256/512 bytes, $FF = unmounted
 dv_mainlo .ds NDRV             ; main directory map
 dv_mainhi .ds NDRV
 dv_totlo .ds NDRV              ; total sectors
@@ -30,12 +27,12 @@ dv_cwdhi .ds NDRV
 dv_hintlo .ds NDRV             ; where to look for a free sector
 dv_hinthi .ds NDRV
 dv_hdirty .ds NDRV             ; not 0: free count or hint not written yet
-dv_bitslo .ds NDRV             ; sectors that have a bitmap bit
-dv_bitshi .ds NDRV
+dv_bitshi .ds NDRV             ; exclusive bitmap bound: high byte
+                               ; low byte is 0, or $FF if high is $FF
 
 * ---- file control blocks; FCB NFCB is for internal directory reads ------
 fc_drv  .ds NFCB1              ; drive (unit-1), $FF = free
-fc_hnd  .ds NFCB1              ; kernel handle (file_id)
+fc_hnd  .ds NFCB               ; kernel handle (file_id), external slots only
 fc_flg  .ds NFCB1              ; FL_* below
 fc_maplo .ds NFCB1             ; first extent-list sector
 fc_maphi .ds NFCB1
@@ -49,12 +46,9 @@ fc_cmlo .ds NFCB1              ; extent-list sector in use, 0 = none yet
 fc_cmhi .ds NFCB1
 fc_cblo .ds NFCB1              ; index of its first data sector in the file
 fc_cbhi .ds NFCB1
-fc_scan .ds NFCB1              ; kd_first: search attributes
-fc_dmlo .ds NFCB1              ; written files: the directory with the
-fc_dmhi .ds NFCB1              ; entry, and the entry's position in it
-fc_eplo .ds NFCB1
-fc_ephi .ds NFCB1
-fc_pat  .ds NFCB*EOS_NAME_SIZE ; kd_first: NUL-ended name pattern per FCB
+fc_scan .ds NFCB               ; kd_first: search attributes, external slots only
+fc_aux  .ds NFCB*EOS_NAME_SIZE ; directories: NUL-ended pattern
+                               ; regular writers: directory map and entry offset
 
 FL_DIR  equ $80                ; a directory
 FL_SRCH equ $40                ; opened by kd_first
@@ -62,7 +56,9 @@ FL_WRITE equ $20               ; open for writing
 FL_EDIRTY equ $10              ; the directory entry needs updating
 fs_kdt  .ds 1                  ; dateset at the open (fo_write)
 FL_KEEPDT equ $08              ; dateset was set at the open: the date stays
+FL_CASE equ $04                ; CIO directory scan folds ASCII case
 FL_UPD  equ $01                ; byte-window update mode
+fs_case .ds 1                  ; 0 exact, 1 fold, $81 first folded hit saved
 
 * ---- sector cache --------------------------------------------------------
 bf_drv  .ds NBUF               ; drive, $FF = empty
@@ -74,7 +70,7 @@ bo_dir  .ds 1                  ; bounce: 1 cache to fs_sbuf
 BF_DATA equ $D800              ; 4 buffers of SECMAX bytes under the OS ROM
 BF_DAT2 equ $C800              ; and 3 more, after the enlarged v2 state
 BW_SAVE equ $CE00              ; BW-DOS programs: EOS's page 7 meanwhile (bw.icl)
-BW_IMG  equ $CF00              ; and the BW-DOS page 7
+BW_N    equ $C0                ; page 7 bytes swapped ($0700-$07BF)
 
 * ---- working variables -----------------------------------------------------
 fs_drv  .ds 1                  ; drive of the current operation
@@ -89,6 +85,9 @@ fs_dmap .ds 2                  ; directory map while resolving a path
 fs_ent  .ds EOS_DIRENT_SIZE    ; directory entry being looked at
 fs_scn  .ds 1                  ; search attributes for match
 fs_pat  .ds EOS_NAME_SIZE      ; NUL-ended name pattern for match
+sn_drv  .ds 1                  ; most recent exact lookup's drive and directory
+sn_map  .ds 2
+sn_pos  .ds 2                  ; start of its directory entry, under 64 KiB
 fs_rel  .ds 1                  ; extent index within an extent-list sector
 fs_t    .ds 2
 fs_x    .ds 1
@@ -103,7 +102,6 @@ d_t     .ds 2
 d_v     .ds 3
 d_n     .ds 3
 d_k     .ds 1
-d_wr    .ds 1                  ; getbyte: bit 7 stores d_c (update)
 rt_y    .ds 1                  ; byte-window wrapper: kernel function
 fs_mx   .ds 1                  ; PORTB for the caller's buffer, 0 main
 fs_mxp  .ds 1
@@ -114,7 +112,8 @@ op_dmap .ds 2
 fs_cwp  .ds 1                  ; kd_cwd: where the path starts in path
 fs_cwn  .ds 1
 fs_cname .ds EOS_NAME_SIZE     ; path component, NUL ended
-fs_ent2 .ds EOS_DIRENT_SIZE
+fs_header equ P_TMP+P_TMP_SIZE ; first six bytes of a directory header
+FS_HDR_LEN equ 6
 fs_epos .ds 2                  ; position of an entry in its directory
 fs_pmap .ds 2                  ; find_dir: the parent directory
 fs_dlen .ds 2                  ; directory length before a new entry
@@ -138,7 +137,6 @@ al_n    .ds 2
 al_mask .ds 1
 bp_off  .ds 2
 tr_m    .ds 2                  ; free_chain
-tr_i    .ds 1
 tr_need .ds 2                  ; trim: data sectors the file needs
 rn_dm   .ds 2                  ; rename: the parent directory and the entry
 rn_ep   .ds 2                  ; while a directory's header is renamed

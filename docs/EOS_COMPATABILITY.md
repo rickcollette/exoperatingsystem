@@ -3,8 +3,9 @@
 EOS is a new, small Linux-like operating environment for Atari 8-bit
 computers. It retains selected documented SDX and BW-DOS program interfaces,
 but it is not a drop-in shell or filesystem replacement. Compatibility here
-means a named program ABI or transient interchange tool; it never implies a
-hidden case-folding, 8.3, SDFS, or DOS2 mount fallback.
+means a named program ABI or an explicitly supported disk format. Foreign
+disk access uses an 8.3 name and path adapter; native EOSFS names and records
+remain unchanged.
 
 ## A ground-up implementation
 
@@ -36,7 +37,7 @@ See [Why EOS?](WHY.md) for the project's motivation and
 
 | Program or environment | Support |
 | --- | --- |
-| SpartaDOS X 4.5 relocatable programs | Supported through the SDX loader and documented library/kernel interfaces. |
+| SpartaDOS X 4.5 relocatable programs | Supported through the SDX loader and documented library/kernel interfaces when they use file operations rather than SDFS raw records or sector maps. |
 | SpartaDOS X commands and drivers | Programs using documented imports often run; foreign filesystem drivers and undocumented internals are not resident compatibility targets. |
 | BW-DOS programs | Supported through EOS's bounded BW-DOS program environment. |
 | Atari DOS 2/2.5 and MyDOS Atari binaries | Supported when the program uses compatible Atari binary and OS conventions. |
@@ -50,13 +51,23 @@ DOS programs; software that depends on undocumented internals, a particular
 serial device, memory expansion, video hardware, or exact timing may need
 machine-specific testing.
 
+At the program boundary, CIO `D:` uses the current drive while `D1:` names
+drive 1. CIO read mode 36 searches `$PATH` after a direct miss. The D: handler
+supports the SDX directory mode 6 options, XIO 32 directory rename, XIO 40
+binary load, XIO 49 attribute selection and changes, and XIO 254's EOS
+formatter menu. CIO accepts `>` and backslash as directory separators.
+Read opens and executable loading try the exact EOSFS name first, then accept
+one ASCII case-insensitive match; ambiguous case twins return an error. SDX
+`FOPEN` also retries a missed `>` or backslash filespec as a slash path. Native
+EOSFS still stores case-sensitive names, including literal `>` and backslash.
+
 ## Disk and file-system compatibility
 
 | Disk format | Read/write | Boot notes |
 | --- | --- | --- |
-| EOSFS v2 | Resident read/write | The only resident mounted filesystem; bootable with 128/256-byte sectors. |
-| SDFS 2.0/2.1 | Transient inspect/check/import/export/create | Accessed by Toolkit raw-sector commands, never mounted. |
-| Atari DOS 2.0S/2.5 and MyDOS | Transient inspect/check/import/export/create | Accessed by Toolkit raw-sector commands, never mounted. |
+| EOSFS v2 | Resident read/write | EOS's native filesystem; bootable with 128/256-byte sectors. |
+| SDFS 2.0/2.1 | Resident read/write | Mounted by DSK: through its own bank; 8.3 names and SDFS directory records. |
+| Atari DOS 2.0S/2.5 and MyDOS | Resident read/write | Mounted by DSK: through the DOS 2/MyDOS bank; their directory and sector-chain limits apply. |
 | EOSFS v1 and BW-DOS disk formats | Not mounted | Convert with an appropriate external/host tool; there is no legacy fallback. |
 
 EOS itself starts from its AtariMax cartridge. Its configuration and startup
@@ -66,10 +77,12 @@ and is not used as EOS startup configuration. For EOS's boot marker and
 filesystem details, see the [User Manual](USER_MANUAL.md).
 
 Atari DOS, MyDOS and SDFS volumes retain their own naming, directory and
-capacity constraints. `fsinfo` reads/checks/imports them, `fsexport` writes an
-explicit mapped 8.3 root file, and `fscreate` creates the bounded 720x128
-profiles. EOSFS uses clean/dirty revisions `$47`/`$48`; foreign systems must
-not interpret its extent lists as SDFS sector maps.
+capacity constraints. DSK: selects the format for each drive and routes
+ordinary file and directory operations to the appropriate cartridge bank.
+`fsinfo` still provides an independent raw-sector check/import path;
+`fsexport` reports its mapped 8.3 destination before writing; `fscreate`
+creates bounded 720x128 foreign profiles. EOSFS uses clean/dirty revisions
+`$47`/`$48`; foreign systems do not interpret its extent lists as SDFS maps.
 
 ## Compatibility boundaries
 
@@ -78,10 +91,15 @@ the SDX D3 filesystem-driver interface (including FATFS and CPMFS drivers) out
 of scope. 65816-specific kernel interfaces are not considered
 supported because they have not been verified on 65816 hardware. Optional
 drivers also require the hardware, memory, and serial devices they target.
+Programs that inspect SDFS's 23-byte raw directory records or sector maps
+need a format-specific adapter; EOSFS exposes its own 44-byte records and
+extent lists. Programs using ordinary D: file operations can access DOS 2,
+MyDOS and SDFS media directly. Programs relying on a format's raw directory
+layout or sector allocation rules still require testing on that format.
 
 Retain a backup of important media before filesystem changes. Use EOSFS for
-native work. Use the explicit Toolkit import/export commands when exchanging
-data with SDFS, DOS2 or MyDOS; lossy names are reported before writing.
+native long names. Use the Toolkit import/export commands when an explicit
+conversion or preflight name mapping is useful.
 
 ## Hardware and emulator support
 
@@ -223,6 +241,16 @@ write-protected flash stops before erasing and the old DOS still boots; too
 few free banks are refused. Not verified on real hardware, and only for the
 chips listed: an unknown chip ID stops before anything is erased.
 
-The IDE2.0PLUS BIOS is written by its vendor's updater (`BIOS21.COM`), which
-runs under EOS. EOS has no SIC! flasher: the SIC!'s flash write enable and
+IDEFLSH writes the separate IDE Plus 2.0 SDX chip. It stages the used image
+banks in 14 free extended banks, checks every byte of the unstaged padding,
+checks the chip ID and all five sector protection bits, erases the first five
+64 KiB sectors, writes and verifies
+40 banks, and cold starts. The upper flash sectors and separate PBI BIOS stay
+unchanged. Altirra tests install from SDX and update from EOS, including with
+IDE Plus storage write protection enabled; malformed padding is refused
+before erase. A test-only build makes sector 2 report protected and verifies
+the flash remains unchanged. Altirra does not natively emulate protected SDX
+sectors, and real hardware has not yet been verified. The IDE2.0PLUS PBI
+BIOS is written by its vendor's updater (`BIOS21.COM`), which runs under EOS.
+EOS has no SIC! flasher: the SIC!'s flash write enable and
 its chips have not been exercised in an emulator test yet.

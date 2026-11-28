@@ -1,0 +1,27 @@
+IDEFLSH - install EOS in IDE Plus 2.0
+
+Syntax:
+ IDEFLSH [d:][path]EOSIDE.ROM
+
+Writes a 320 KiB EOS image to the first five 64 KiB sectors of the IDE Plus
+SDX flash chip. The upper flash sectors and the separate IDE Plus PBI BIOS
+are kept. It accepts the AMD Am29F040(B) chip.
+
+The program checks the image size, stages the first 28 banks in 14 free
+16 KiB extended-memory banks and checks that the remaining 12 banks are
+empty apart from the common reset tail. It then checks the IDE Plus bank
+latch, flash chip ID and protection status of all five sectors before
+erasing. Start EOS or SDX without a RAM disk.
+The Altirra tests use 576 KiB under SDX and EOS.
+
+After Y, keep power on until the machine restarts. If chip detection fails
+or a sector is protected, the flash is not erased. If an erase, write or
+verify error is shown, use
+the vendor SDX recovery path. Hardware flashing has been tested in Altirra;
+real hardware has not yet been verified. A test-only build in Altirra makes
+sector 2 report protected and confirms that the flasher refuses before
+erase with the whole flash unchanged. Altirra's IDE Plus storage write
+protect switch does not protect the separate SDX chip.
+
+EOSMAINT.atr and EOSIDE.atr contain IDEFLSH.COM and EOSIDE.ROM. The former
+is an EOSFS maintenance disk; the latter is SDX-readable.

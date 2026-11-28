@@ -18,6 +18,18 @@ E_CONFLICT equ 179
 E_ARCH  equ 184
 E_PATHLEN equ 182
 
+* Under-ROM relocation tables. Keep mapping local to table accesses.
+.macro LD_TABLE_IN
+        lda PORTB
+        pha
+        and #$FE
+        sta PORTB
+.endm
+.macro LD_TABLE_OUT
+        pla
+        sta PORTB
+.endm
+
         org CARTLO
         jmp u_load             ; $A000 LD_LOAD
         jmp lookup             ; $A003 LD_LOOKUP
@@ -27,6 +39,29 @@ E_PATHLEN equ 182
         jmp s_next             ; $A00F LD_SNEXT
         jmp u_unload           ; $A012 LD_UNLOAD
         jmp s_clear            ; $A015 LD_SCLEAR
+        jmp own_memlo          ; $A018 LD_OWNML
+        jmp cio_load           ; $A01B LD_CIOLOAD
+
+* XIO 40 uses the normal loader with the CIO filespec's drive mapping.
+cio_load lda #$80
+        sta ld_cio
+        jmp u_load
+
+* Record EOS's own MEMLO so unload can distinguish a resident driver's change.
+* Keeps A, X, Y.
+own_memlo pha
+        txa
+        pha
+        ldx SYSLEVEL
+        beq om_done
+        lda MEMLO
+        sta ld_owl-1,x
+        lda MEMLO+1
+        sta ld_owh-1,x
+om_done pla
+        tax
+        pla
+        rts
 
 * ---- U_LOAD -----------------------------------------------------------------
 * FILE_P: the file; FLAG: bit 7 load only, bit 6 run only with a RUN vector
@@ -72,10 +107,24 @@ ul00    sta EXTENDED,x
         sta mode
         lda #$80               ; not a directory
         sta scan
+        bit ld_cio
+        bpl ul_parse
+        lda #0
+        sta ld_cio
         jsr farcall
+        dta b(BK_LIB),a(L_GECIO)
+        jmp ul_parsed
+ul_parse jsr farcall
         dta b(BK_LIB),a(L_GEFINA)
+ul_parsed
+        lda #1                 ; loader accepts a unique case fold after exact
+        sta fs_compat
         ldy #9                 ; kd_open
         jsr jkernel
+        pha
+        lda #0
+        sta fs_compat
+        pla
         bpl ul1
         cmp #170               ; not found: SDX names the file first
         bne ul_f
@@ -118,7 +167,7 @@ ul1     lda device             ; path: the program's directory (SDX 4.46),
 ul1a    lda file_id
         sta ld_fid
         inc SYSLEVEL
-        jsr k_ownml
+        jsr own_memlo
         lda #0
         sta ld_blen
         sta ld_bpos
@@ -262,9 +311,6 @@ ul_reloc jsr getb              ; number
 * extended, falls back to main memory as MALLOC does; 4, program extended
 * (banked, out of memory when there is none, as on a 64K SDX), the
 * program's first such block in a new bank. $40: page aligned.
-        ldx ld_num
-        lda #0
-        sta ld_mx,x
         lda ld_ctl
         and #$0F
         cmp #$04
@@ -279,6 +325,9 @@ ur0     lda ld_ctl
         sta MEMLO
         inc MEMLO+1
 ur1     ldx ld_num
+        LD_TABLE_IN
+        lda #0
+        sta ld_mx,x
         lda MEMLO
         sta ld_beg
         sta ld_ldlo,x
@@ -290,6 +339,7 @@ ur1     ldx ld_num
         sta ld_ldhi,x
         sbc ld_off+1
         sta ld_bshi,x
+        LD_TABLE_OUT
         clc
         lda MEMLO
         adc ld_len
@@ -307,14 +357,14 @@ ur_mem  lda #E_NOMEM
         jmp fail
 ur2     sty MEMLO
         sta MEMLO+1
-        jsr k_ownml
+        jsr own_memlo
 ur_go   jsr ur_load
         jcs ul_trunc
         jmp ul_next
 
 * ur_load: the block's data (or zeros) in its memory; C=1 file too short
 ur_load ldx ld_num             ; EXTENDED+3 on: each block's memory index
-        lda ld_mx,x
+        jsr block_mem
         ldy EXTENDED+1
         cpy #16
         bcs ur_l1
@@ -367,10 +417,11 @@ ubk1    lda ld_len
         jsr farcall
         dta b(BK_LIB),a(L_XALLOC)
         jcs ur_mem
-        txa
+        stx EXTENDED
         ldx ld_num
+        LD_TABLE_IN
+        lda EXTENDED
         sta ld_mx,x
-        sta EXTENDED
         lda addpos
         sta ld_beg
         sta ld_ldlo,x
@@ -382,23 +433,32 @@ ubk1    lda ld_len
         sta ld_ldhi,x
         sbc ld_off+1
         sta ld_bshi,x
+        LD_TABLE_OUT
         jmp ur_go
 
 * bank_in, bank_out: the memory of block ld_num in and out (V_setme);
 * bank_out keeps A and the flags
 bank_in ldx ld_num
-        lda ld_mx,x
+        jsr block_mem
         beq bi_ret
         jsr k_setme
 bi_ret  rts
 bank_out php
         pha
         ldx ld_num
-        lda ld_mx,x
+        jsr block_mem
         beq bo_ret
         jsr k_popme
 bo_ret  pla
         plp
+        rts
+block_mem LD_TABLE_IN
+        lda ld_mx,x
+        tax
+        LD_TABLE_OUT
+        txa
+        ldx ld_num
+        ora #0
         rts
 
 * ---- fix-ups: add a block's base -------------------------------------------
@@ -408,10 +468,12 @@ ul_fixup jsr getb
         bcs ul_trunc2
         tax
         stx ld_num             ; also the first target
+        LD_TABLE_IN
         lda ld_bslo,x
         sta ld_val
         lda ld_bshi,x
         sta ld_val+1
+        LD_TABLE_OUT
         jsr getw
         bcs ul_trunc2
         jsr fixups
@@ -480,6 +542,7 @@ ul_xdef jsr getb
         jsr getname
         jcs ul_trunc2
         ldx ld_num
+        LD_TABLE_IN
         clc
         lda ld_bslo,x
         adc ld_sig
@@ -487,6 +550,7 @@ ul_xdef jsr getb
         lda ld_bshi,x
         adc ld_sig+1
         sta ld_val+1
+        LD_TABLE_OUT
         jsr addsym
         bcc ul_next2
         jmp fail
@@ -704,10 +768,7 @@ fixups  lda ld_sig
         ora ld_sig
         sta ld_cflag
         ldx ld_num
-        lda ld_ldlo,x
-        sta ld_pos
-        lda ld_ldhi,x
-        sta ld_pos+1
+        jsr block_pos
 fx1     jsr fgetb
         bcs fx_ret
         bvs fx_done            ; the counted bytes are used up
@@ -752,11 +813,15 @@ fx_one  cmp #$FC
         bcs fo_err
         tax
         stx ld_num             ; (bank_in follows the target)
+        jsr block_pos
+fo_ok   clc
+        rts
+block_pos LD_TABLE_IN
         lda ld_ldlo,x
         sta ld_pos
         lda ld_ldhi,x
         sta ld_pos+1
-fo_ok   clc
+        LD_TABLE_OUT
         rts
 fo_err  sec
         rts
@@ -840,14 +905,14 @@ gb_have lda ld_buf,x
 gb_end  ldx gb_x
         rts
 
-* refill: read up to 128 bytes into ld_buf; C=1 when none were left
+* refill: read up to LD_BUFSIZE bytes into ld_buf; C=1 when none were left
 refill  lda ld_eof
         bne rf_end
         lda #<ld_buf
         sta addpos
         lda #>ld_buf
         sta addpos+1
-        lda #128
+        lda #LD_BUFSIZE
         ldx #0
         jsr kread
         bpl rf_ok
@@ -1139,7 +1204,7 @@ as_mem  lda #E_NOMEM
         rts
 as1     sty MEMLO
         sta MEMLO+1
-        jsr k_ownml
+        jsr own_memlo
         ldy #0
         lda SYMBOL
         sta (fadr),y

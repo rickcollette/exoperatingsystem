@@ -780,6 +780,27 @@ mapbyte lda #0
         sta mb_v
         lda cur+2
         bne mb_ret
+        lda cur
+        cmp ffree
+        lda cur+1
+        sbc ffree+1
+        bcc mb_edges
+        clc
+        lda cur
+        adc #7
+        sta mb_s
+        lda cur+1
+        adc #0
+        bcs mb_edges
+        sta mb_s+1
+        lda last
+        cmp mb_s
+        lda last+1
+        sbc mb_s+1
+        bcc mb_edges
+        lda #$FF
+        rts
+mb_edges
         ldy #0
 mb1     lda cur                ; s = cur + y
         sty mb_y

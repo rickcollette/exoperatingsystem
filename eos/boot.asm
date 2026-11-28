@@ -230,7 +230,26 @@ ce3     stx cp_i
 ce5     ldx cp_i
         dex
         bpl ce3
-ce4     jsr k_initz
+* kd_initz for every installed device on cold and warm start.
+ce4     ldx #0
+ki1     txa                    ; X = 2 * device number
+        asl @
+        asl @
+        asl @
+        ora #1
+        sta device
+        lda dev_vector+1,x
+        beq ki2
+        txa
+        pha
+        ldy #8
+        jsr jkernel
+        pla
+        tax
+ki2     inx
+        inx
+        cpx #16
+        bcc ki1
 * standard output and input: CON:, handles 0 and 1 as on SDX (output 0)
         ldx #0
 so1     stx cp_i
@@ -353,6 +372,11 @@ au_r0   sec
         bmi au_r1
 au_r2   lda #0
 au_r1   sta COMTAB+$1D
+        bit dk_on              ; cold boot initializes history after USE
+        bpl au_end
+        jsr farcall
+        dta b(BK_LIB2),a(L2_DKREBASE)
+au_end
         rts
 
 * banks: xb_n = the PORTB banks (T_ order, index 4 up) that are separate

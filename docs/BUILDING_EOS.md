@@ -38,6 +38,7 @@ Common targets:
 ```sh
 make eos        # AtariMax cartridge (build/EOS.car) and EOS test programs
 make u1mb       # U1MB SDX-slot image (build/EOS_U1MB.rom)
+make ideplus    # IDE Plus SDX-slot image and installer (build/EOSIDE.atr)
 make sic        # SIC! and SIC!+ images (build/EOS_SIC.car, EOS_SICP.car)
 make flash      # SIDE, SIDE2, MyIDE II, SIDE3 flash images (build/EOS_*.rom)
 make sidetest   # those four booted in Altirra, their CF/SD cards' partitions
@@ -74,6 +75,39 @@ loader to sectors 1-3 and records the file's first extent list in the boot
 field. Boot images may use 128 or 256 byte sectors. The stock OS cannot boot
 512 byte sectors.
 
+### IDE Plus 2.0 SDX-slot installer
+
+`make ideplus` builds a raw 320 KiB ROM for the IDE Plus SDX slot and
+`build/IDEFLSH.COM` and `build/EOSIDE.atr`, a SpartaDOS-format installer disk.
+The flasher accepts an AMD Am29F040(B) in the SDX slot. It needs 14 free
+16 KiB extended-memory banks. It stages the first 28 banks and verifies that
+the other 12 contain only padding and the common reset tail. A 576 KiB memory
+configuration was used for the SDX emulator test.
+It also checks the Am29F040B protection bit for each of the five sectors
+before issuing an erase command. The [Am29F040B datasheet](https://www.mouser.com/datasheet/2/196/spansion_inc_am29f040b_eol_21445e8-3004346.pdf)
+defines sector address + `$0002` in autoselect mode as `0` for writable and
+`1` for protected.
+Mount the ATR as serial D1 before cold-booting SDX so it reads the included
+`CONFIG.SYS` and leaves the RAM disk off. Keep the vendor SDX updater
+available for recovery.
+
+Run the following from the SDX prompt. If D1 is mapped to an IDE partition,
+mount the ATR on another serial drive, substitute that drive in the
+command, and boot SDX with a configuration that leaves 14 banks free.
+
+```text
+D1:IDEFLSH D1:EOSIDE.ROM
+```
+
+Confirm with Y. The installer stages the ROM in RAM, erases the first five
+64 KiB sectors of the SDX chip, writes and verifies them, and cold-starts the
+computer. Keep power on until it restarts. The IDE Plus PBI BIOS is on a
+separate chip. Keep the IDE Plus SDX switch on to boot EOS after installation.
+For later updates from EOS, use `EOSMAINT.atr` in D1: and run
+`IDEFLSH EOSIDE.ROM`. Altirra tests both paths with the IDE Plus storage
+write protect control enabled; that control does not block the separate SDX
+flash. Altirra does not emulate protected SDX flash sectors.
+
 ### Release
 
 Every build gets the EOS version from the repository's `VERSION` file.
@@ -96,12 +130,11 @@ the U1MB slot, U1MB clock and RAM disk, IDE storage); it needs
 
 ### Bank register variants
 
-The cartridge banks are assembled once per image format. Only `setbank` in
-`eos/kernel.asm` and the bank tail in `eos/tail.icl` differ: the AtariMax
-image writes to `$D500+n`; `-D:U1MB=1` and `-D:SIC=1` define `BANKLATCH`
-(`$D5E0`, `$D500`) and write the bank number to it, with `CARTOFF` the value
-that switches the cartridge off (`$80`, `$40`). `tools/mku1mb.py` packs a raw
-320 KiB slot image; `tools/mksic.py` puts EOS bank n in the upper half of
+The cartridge banks are assembled once per image format. The AtariMax image
+writes to `$D500+n`. The U1MB, SIC! and IDE Plus builds write the bank
+number to their respective `BANKLATCH` registers (`$D5E0`, `$D500`, and
+`$D1FE`). `tools/mku1mb.py` packs raw slot images for U1MB and IDE Plus.
+`tools/mksic.py` puts EOS bank n in the upper half of
 16 KiB SIC! bank n. A new data-latch target needs its latch and off value in
 `eos/equ.icl`, a packer and a case in `tools/carts_test.py`.
 
@@ -113,6 +146,16 @@ that switches the cartridge off (`$80`, `$40`). `tools/mku1mb.py` packs a raw
   System.SaveFirmwareIDEMain` (Altirra started with `/autotest`; the save
   dialog is filled with xdotool). `storage` and `apt` boot that image with a
   disposable APT disk made by `tools/apt.py` and use `tests/eos/IDET.asm`.
+- `python3 tools/ideplus_slot_test.py SDX.rom BIOS.rom` starts with an existing
+  IDE Plus SDX installation and exercises `build/EOSIDE.atr` through a flash,
+  cold boot into EOS, and warm reset. It compares the saved SDX flash against
+  the EOS image and the original upper sectors. `--eos` tests an update from
+  installed EOS; `--write-protect` turns on the IDE Plus storage write protect
+  control; `--bad-padding` checks invalid image refusal. `--flash-protected`
+  builds a test-only flasher that makes sector 2 report the Am29F040B
+  protected value; it checks the refusal message and unchanged flash.
+  Run `make ideplus maint` first and supply raw IDE Plus SDX and main BIOS
+  images.
 - `tools/u1mb_test.py`: composes the 512 KiB U1MB flash from
   `EOS_U1MB.rom`, `tests/u1mb/boot.asm` (a stub, not the U1MB BIOS) and
   AltirraOS, assembled with MADS from `ALTIRRA_SRC` (default
@@ -177,8 +220,8 @@ source and use `make` to rebuild; avoid editing generated files under
 
 The Toolkit is assembled as relocatable binaries and packed as a native EOSFS
 v2 image with its manual pages in `build/EOSTK.atr`. `build/EOSMAINT.atr` is
-also EOSFS; foreign SDFS/DOS images are only fixtures for the explicit Toolkit
-import/export utilities. Command help source text is kept in the corresponding
+also EOSFS. Foreign SDFS/DOS images exercise the resident DSK: backends and
+the independent Toolkit import/export utilities. Command help source text is kept in the corresponding
 `man/` directories. Update the source documentation and the generated CAR:
 resource if the build flow for that resource requires it.
 New EOS-authored hardware image validation or flashing utilities belong in

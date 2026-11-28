@@ -1,9 +1,9 @@
 # EOS: Extendable Operating System
 
-EOS is an MIT-licensed DOS for the Atari 8-bit on an AtariMax cartridge,
-a drop-in for SpartaDOS X 4.5. It runs SpartaDOS X and BW-DOS programs and
-disks, reads and writes Atari DOS 2.0S/2.5 disks, and has a native file
-system of its own (EOSFS, `docs/EOSFS.md`). See `docs/WHY.md`,
+EOS is an MIT-licensed DOS for the Atari 8-bit on an AtariMax cartridge.
+It runs many SpartaDOS X and BW-DOS programs, mounts SDFS, Atari DOS 2 and
+MyDOS disks, and has a native filesystem of its own (EOSFS, `docs/EOSFS.md`).
+See `docs/WHY.md`,
 `docs/EOS_COMPATABILITY.md`, and `docs/BENCHMARKS.md` for how it compares
 with SpartaDOS X.
 
@@ -22,6 +22,7 @@ path, `ATR=...`, or a built sibling checkout at `../mkatrgo/atr`).
     make            # every image, the test programs, the EOS Toolkit, the
                     # maintenance disk
     make u1mb       # build/EOS_U1MB.rom (raw 320 KiB U1MB SDX-slot image)
+    make ideplus    # build/EOS_IDEPLUS.rom, IDEFLSH.COM, EOSIDE.atr
     make sic        # build/EOS_SIC.car, EOS_SICP.car (SIC! 512K, SIC!+ 1024K)
     make flash      # build/EOS_SIDE.rom, EOS_SIDE2.rom, EOS_MYIDE2.rom (512 KiB)
                     # and EOS_SIDE3.rom (8 MiB): raw flash images
@@ -60,6 +61,9 @@ then `1.0` through `1.99`, and so on.
     make carttest   # EOS.car and the SIC! images
     make u1mbemu    # EOS_U1MB.rom from the U1MB SDX slot; U1MBFLSH writing it
     make ideplustest # IDE2.0PLUS BIOS 2.1 flash/export, partitions, APT
+    xvfb-run -a python3 tools/ideplus_slot_test.py SDX.rom BIOS.rom
+                    # install EOS in the IDE Plus SDX slot; add --eos for update
+                    # --flash-protected checks protected-chip refusal
     make mainttest  # the maintenance disk
     make atari800test # Atari800: XL, 130XE, PAL, Rambo runtime cases
     make u1mbtest apttest # host-side checks

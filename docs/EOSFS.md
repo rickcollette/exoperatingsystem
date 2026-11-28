@@ -3,15 +3,15 @@
 Version 2 specification. The EOSFS specification is covered by the project's
 MIT License.
 
-EOSFS is EOS's resident filesystem. SDFS and Atari DOS volumes are handled by
-transient Toolkit programs, keeping their parsers and compatibility state out
-of the always-resident kernel.
+EOSFS is EOS's native filesystem. The resident DSK: device also mounts SDFS,
+Atari DOS 2 and MyDOS volumes through separate cartridge banks. Those formats
+keep their own 8.3 records and disk allocation rules.
 
 EOS is a ground-up rewrite: its kernel, loader, command processor, and
 filesystem implementation are new EOS code, not a port of BW-DOS's FMS or a
 patched SDX filesystem. EOSFS has its own extent allocation and length-tagged
-directory records. Native callers see that one record shape even for compact
-read-only `CAR:` storage; no native command parses an SDFS/8.3 record.
+directory records. EOSFS callers see that record shape even for compact
+read-only `CAR:` storage; foreign volumes expose their own 8.3 records.
 
 Development uses modern host-side tools for speed and accuracy: MADS assembles
 the 6502 code, Python utilities create and check filesystem images, a host-side
@@ -122,19 +122,20 @@ uncheckable format.
 * Complete: resident linear directory scanning, case-sensitive glob matching,
   create, rename, timestamps, directory growth and FORMAT output use v2 records.
 * Complete: the resident mount accepts only EOSFS v2 revisions `$47`/`$48`.
-* Complete: bank 7 now contains only EOSFS extent, mount, direct-transfer and
-  dirty-header helpers. Its DOS2/MyDOS dispatch paths are unreachable, the v1
-  directory-index code is not assembled, and their resident workspace has
-  been removed. Foreign filesystems are no longer mount targets.
+* Complete: the primary FMS bank handles EOSFS; format selection dispatches
+  SDFS and DOS 2/MyDOS calls to their own cartridge banks. Bank 7 contains
+  EOSFS extent, mount, direct-transfer and dirty-header helpers plus the
+  8.3 name adapter. Foreign backend state is shared in resident RAM.
 * Complete: the resident size gate requires `MEMLO <= $17C9`, under-ROM state
-  through at most `$C7A7`; the current end is `$C798`, and the cache is fixed
+  through at most `$C7A7`; the current end is `$C74B`, and the cache is fixed
   at `$C800`. Seven 512-byte cache
   slots remain. The 128-byte conditional continuation buffer occupies
-  `$C718-$C797`; foreign-media features do not consume this space.
+  `$C64A-$C6C9`; foreign-media state is allocated in main RAM.
 * Complete: transient Toolkit support. `fsinfo` detects, recursively lists,
   checks and imports DOS2/MyDOS and SDFS. `fsexport` performs explicit export
   with lossy-name/collision reporting, and `fscreate` explicitly creates the
-  bounded 720x128 foreign profiles. None adds a resident parser or formatter.
+  bounded 720x128 foreign profiles. These tools remain useful for explicit
+  conversion and independent checks alongside resident mounting.
 
 `eos/fmsx.icl` remains the extent implementation: sector lookup, growing the
 last extent, adding/chaining extent-list sectors, sparse reads and trimming.

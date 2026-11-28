@@ -53,6 +53,7 @@ ST_LINK equ $40
         jmp alloc              ; $A018 for the EOSFS helper bank
         jmp route              ; $A01B for dev.asm fw_wrap
         jmp ns_c               ; $A01E helper: newsec, C=1 not zeroed
+        jmp mount              ; $A021 foreign dispatcher probes EOSFS
 
 * ---- kernel function dispatch ----------------------------------------------
 * the cache lies under the OS ROM: it is off while the driver runs
@@ -65,9 +66,41 @@ dsk_entry cpy #22
         jsr farcall            ; route, inside the byte window's settling
         dta b(BK_DEV),a(CARTLO+$2D) ; and setting (dev.asm fw_wrap)
         jmp k_romon            ; keeps A and the flags
-* route: the resident DSK: driver is EOSFS-only. Foreign filesystems are
-* accessed by transient Toolkit programs, not dispatched through the kernel.
-route   lda ftab_hi,y
+* Select a mounted filesystem per drive. File operations use their handle;
+* path operations probe the medium, then call the selected bank's ABI.
+route   sty rt_y
+        cpy #8
+        beq ro_native
+        bcc ro_file
+        cpy #21
+        beq ro_lastpath
+        jsr setdrv
+        bcs ro_native
+        jmp ro_select
+ro_lastpath lda op_drv
+        sta fs_drv
+        jmp ro_select
+ro_file jsr find_fcb
+        bcs ro_native
+        ldx fs_drv
+        lda dv_fs,x
+        cmp #3
+        beq ro_native
+        cmp #$FF
+        beq ro_native
+        jmp ro_foreign
+ro_select jsr farcall
+        dta b(BK_EOSX),a(CARTLO+$33)
+        bcc ro_native
+ro_foreign ldy rt_y
+        jsr farcall
+        dta b(BK_EOSX),a(CARTLO+$36)
+        ldy rt_y
+        jsr farcall
+        dta b(BK_SDFS),a(CARTLO+$1B)
+        rts
+ro_native ldy rt_y
+        lda ftab_hi,y
         pha
         lda ftab_lo,y
         pha
@@ -91,6 +124,7 @@ fi1     lda #$FF
         dex
         bpl fi1
         sta fw_h               ; no byte window
+        sta sn_drv             ; no exact lookup hint
         ldx #NBUF-1
 fi2     lda #$FF
         sta bf_drv,x
@@ -100,14 +134,18 @@ fi2     lda #$FF
         dex
         bpl fi2
         ldx #NDRV-1
+fi3     lda #$FF
+        sta dv_geom,x
+        sta dv_fs,x
         lda #0
-fi3     sta dv_szlo,x
+        sta dv_szlo,x
         sta dv_szhi,x
         sta dv_hdirty,x
         sta dv_cwdlo,x
         sta dv_cwdhi,x
         dex
         bpl fi3
+        sta fs_compat          ; start with strict native lookup
         rts
 
 * ---- 9 kd_open --------------------------------------------------------------
@@ -204,7 +242,7 @@ fo_d0   jsr new_fcb
         sta fc_flg,x
         lda #0
         sta fc_scan,x
-        jsr pat_adr
+        jsr fcb_aux
         ldy #0
         lda #'*'
         sta (zp_t),y
@@ -240,8 +278,15 @@ ff_de   lda #0
         lda scan
         sta fc_scan,x
         lda #FL_DIR|FL_SRCH
+        sta fs_st
+        lda fs_compat
+        beq ff_flag
+        lda fs_st
+        ora #FL_CASE
+        sta fs_st
+ff_flag lda fs_st
         sta fc_flg,x
-        jsr pat_adr            ; a blank name matches all, as on SDX
+        jsr fcb_aux            ; a blank name matches all, as on SDX
         ldy #0
         lda name
         bne ff2
@@ -273,10 +318,15 @@ ff_ret  rts
 f_next  jsr find_fcb
         bcs fn_ret
         lda fc_flg,x
+        and #FL_CASE
+        beq fn_exact
+        lda #1
+fn_exact sta fs_case
+        lda fc_flg,x
         bpl fn_nofn
         lda fc_scan,x
         sta fs_scn
-        jsr pat_adr
+        jsr fcb_aux
         ldy #EOS_NAME_SIZE-1
 fn0     lda (zp_t),y
         sta fs_pat,y
@@ -576,9 +626,8 @@ mt_do   jsr farcall            ; used less than a second ago: the same
         jsr flush_drv
         jcs mt_ret0
         ldx fs_drv             ; never mounted (or it failed): nothing kept
-        lda dv_szlo,x
-        ora dv_szhi,x
-        bne mt_s1
+        lda dv_geom,x
+        bpl mt_s1
         jsr drop_drv
 mt_s1   lda #1                 ; sector 1 from the disk, not the cache
         sta fs_sec
@@ -587,22 +636,18 @@ mt_s1   lda #1                 ; sector 1 from the disk, not the cache
         jsr farcall            ; EOSFS helper-bank xd_drop
         dta b(BK_EOSX),a(CARTLO+$2D)
         ldx fs_drv
-        lda dv_szhi,x          ; (the size it had: changed, nothing kept)
+        lda dv_geom,x          ; (the size it had: changed, nothing kept)
         sta fs_osz
-        lda #128
-        sta dv_szlo,x
         lda #0
-        sta dv_szhi,x
+        sta dv_geom,x
         jsr getsec
         bcc mn_hdr
         cmp #138               ; no drive: no point in trying again
         beq mn_fail
         jsr drop_drv           ; not as 128 bytes: a 512-byte sector disk?
         ldx fs_drv
-        lda #0
-        sta dv_szlo,x
         lda #2
-        sta dv_szhi,x
+        sta dv_geom,x
         jsr getsec
         bcs mn_fail
 mn_hdr  ldy #32
@@ -614,32 +659,45 @@ mn_hdr  ldy #32
         txa                    ; EOSFS-only resident driver
         jsr drop_but           ; keep no foreign filesystem state
         ldx fs_drv
-        lda #0
-        sta dv_szlo,x
+        lda #$FF
+        sta dv_geom,x
         jsr drop_drv
         lda #E_BADFMT
         sec
 mn_ret  rts
 mn_fail pha                    ; (not mounted: dropped next time)
         ldx fs_drv
-        lda #0
-        sta dv_szlo,x
-        sta dv_szhi,x
+        lda #$FF
+        sta dv_geom,x
         pla
         sec
         rts
-mn_ok   jsr farcall            ; helper-bank mn_rest: the file
+mn_ok   ldx fs_drv
+        lda #3
+        sta dv_fs,x
+        jsr farcall            ; helper-bank mn_rest: the file
         dta b(BK_EOSX),a(CARTLO+$1E) ; system, sizes, an EOSFS dirty flag's
                                      ; check) and another disk? C=1
+        bmi mn_fail
+        php
+        ldx fs_drv
+        lda dv_geom,x
+        sta dv_szhi,x          ; shared byte window expects size as 128/256/512
+        lda #0
+        sta dv_szlo,x
+        lda dv_geom,x
+        bne mn_size
+        lda #$80
+        sta dv_szlo,x
+mn_size plp
         bcc mn_same
         jsr drop_drv           ; another disk: nothing kept
 mn_same clc                    ; (sector 1 as 128 bytes is what reading it
         rts                    ; later gives on 128 and 256-byte disks)
 
 mt_keep ldx fs_drv
-        lda dv_szlo,x
-        ora dv_szhi,x
-        jeq mt_do              ; never mounted
+        lda dv_geom,x
+        jmi mt_do              ; never mounted
         clc
 mt_ret0 rts
 
@@ -672,9 +730,12 @@ gs3     lda fs_drv
         sta bf_sechi,x
         lda #0
         sta bf_dirty,x
+        lda l2_pb
+        beq gs_disk
         jsr farcall            ; the second-level cache first (E1)
         dta b(BK_DEV),a(CARTLO+$36)
         bcc gs_hit
+gs_disk
         lda #'R'
         jsr sio_io
         bcc gs_hit
@@ -695,17 +756,22 @@ gs_hit  jsr touch
 * is the first to go (the drive's maps, bitmap and directories stay while
 * a file streams through the cache)
 used_up ldy fs_drv
-        clc                    ; (eor keeps the carry)
+        clc
         lda fs_off
         adc fs_n
-        eor dv_szlo,y
         tax
         lda fs_off+1
         adc fs_n+1
-        eor dv_szhi,y
+        cmp dv_geom,y
         bne uu_ret
+        ora #0
+        beq uu_small
         txa
         bne uu_ret
+        beq uu_done
+uu_small cpx #128
+        bne uu_ret
+uu_done
         ldx fs_ub
         lda #$FF
         sta bf_age,x
@@ -763,8 +829,16 @@ vd2     lda bf_dirty,y
 vd3     dey
         bpl vd2
         ldx fs_keep
-vc_ret  jsr farcall            ; the sector it held to the second-level
+vc_ret  lda l2_pb
+        beq vc_done
+        lda bf_drv,x
+        bmi vc_done
+        lda bf_age,x
+        cmp #$FF
+        beq vc_done
+        jsr farcall            ; the sector it held to the second-level
         dta b(BK_DEV),a(CARTLO+$39) ; cache (E1)
+vc_done
         clc
 vd_ret  rts
 
@@ -789,6 +863,12 @@ bc_x    jmp k_romon
 * buffer A
 drop_drv lda #$FF
 drop_but sta fs_keep
+        lda sn_drv
+        cmp fs_drv
+        bne dd_keep
+        lda #$FF
+        sta sn_drv
+dd_keep
         jsr farcall            ; (the second-level cache forgets it too)
         dta b(BK_DEV),a(CARTLO+$3C)
         ldx #NBUF-1
@@ -822,9 +902,9 @@ sio_io  sta DCOMND
         sta DAUX1
         lda bf_sechi,x
         sta DAUX2
-        lda dv_szlo,y
+        sector_lo y
         sta DBYTLO
-        lda dv_szhi,y
+        lda dv_geom,y
         sta DBYTHI
         cmp #1                 ; 256-byte sectors: 1 to 3 have 128 bytes
         bne sio2
@@ -953,16 +1033,16 @@ fcb_rewind lda #0
         sta fc_cbhi,x
         rts
 
-* pat_adr: zp_t = the 32-byte name pattern of FCB fs_fcb
-pat_adr lda fs_fcb
+* fcb_aux: zp_t = the 32-byte auxiliary record of FCB X
+fcb_aux txa
         asl @
         asl @
         asl @
         asl @
         asl @                  ; 32 * FCB
-        adc #<fc_pat
+        adc #<fc_aux
         sta zp_t
-        lda #>fc_pat
+        lda #>fc_aux
         adc #0
         sta zp_t+1
         rts
@@ -981,8 +1061,8 @@ locate  lda #0
         sta fs_idx+1
         lda #0
         sta fs_off+1
-        lda dv_shf,y
-        cmp #8
+        lda dv_geom,y
+        cmp #1
         beq lc_map
         bcc lc_7
         lsr fs_idx+1           ; 512: index = pos >> 9
@@ -1053,11 +1133,11 @@ rc2     jsr locate
         bcc rc2a
         rts
 rc2a    ldy fs_drv             ; fs_n = min(bytes left in the sector, fs_cnt, fs_t)
+        sector_lo y
         sec
-        lda dv_szlo,y
         sbc fs_off
         sta fs_n
-        lda dv_szhi,y
+        lda dv_geom,y
         sbc fs_off+1
         sta fs_n+1
         lda fs_cnt
@@ -1215,18 +1295,7 @@ zn4     rts
 
 * open_dir: FCB fs_fcb reads the directory fs_dmap; its header goes to
 * fs_ent and the position to the first entry. C=1, A = status on error.
-open_dir ldx fs_fcb
-        lda fs_dmap
-        sta fc_maplo,x
-        lda fs_dmap+1
-        sta fc_maphi,x
-        lda #$FF
-        sta fc_len0,x
-        sta fc_len1,x
-        sta fc_len2,x
-        lda fs_drv
-        sta fc_drv,x
-        jsr fcb_rewind
+open_dir jsr open_dir_init
         jsr dir_read
         bcs od_ret
         ldx fs_fcb
@@ -1237,6 +1306,19 @@ open_dir ldx fs_fcb
         lda fs_ent+5
         sta fc_len2,x
 od_ret  rts
+
+open_dir_init ldx fs_fcb
+        lda fs_dmap
+        sta fc_maplo,x
+        lda fs_dmap+1
+        sta fc_maphi,x
+        lda #$FF
+        sta fc_len0,x
+        sta fc_len1,x
+        sta fc_len2,x
+        lda fs_drv
+        sta fc_drv,x
+        jmp fcb_rewind
 
 * dir_read: the next fixed-size v2 directory record to fs_ent
 dir_read lda #<fs_ent
@@ -1267,6 +1349,8 @@ dn_end  lda #E_EOF
 * using the internal FCB. Out: fs_ent; C=1, A = status (E_EOF: none).
 scan_name lda #NFCB
         sta fs_fcb
+        lda #0
+        sta fs_case
         jsr open_dir
         bcs sn_ret
         ldx #EOS_NAME_SIZE-1
@@ -1274,11 +1358,162 @@ sn0     lda name,x
         sta fs_pat,x
         dex
         bpl sn0
-sn1     jsr dir_next
+        jsr sn_recent
+        bcc sn_found
+        beq sn1                ; no hint was probed: header still current
+        jsr open_dir           ; restore the full search after a hint miss
         bcs sn_ret
+sn1     jsr dir_next
+        bcs sn_fold
         jsr match
         bcs sn1
+sn_found jsr ent_pos
+        ldx fs_drv
+        stx sn_drv
+        lda fs_dmap
+        sta sn_map
+        lda fs_dmap+1
+        sta sn_map+1
+        lda fc_pos2+NFCB       ; directory positions beyond 64 KiB use the full scan
+        bne sn_large
+        lda fs_epos
+        sta sn_pos
+        lda fs_epos+1
+        sta sn_pos+1
+        clc
+        rts
+sn_large lda #$FF
+        sta sn_drv
+        clc
 sn_ret  rts
+
+* A program read first finds an exact EOSFS name. On a miss, accept one
+* case-insensitive match. Two case twins are ambiguous and fail instead of
+* silently selecting the first directory entry.
+sn_fold cmp #E_EOF
+        bne sn_ret
+        lda fs_compat
+        beq sn_eof
+        lda #1
+        sta fs_case
+        jsr open_dir
+        bcs sn_ret
+sf_loop jsr dir_next
+        bcs sf_end
+        jsr match
+        bcs sf_loop
+        bit fs_case
+        bmi sf_ambig
+        ldx #EOS_DIRENT_SIZE-1
+sf_save lda fs_ent,x
+        sta dentry,x
+        dex
+        bpl sf_save
+        jsr ent_pos
+        lda fs_epos
+        sta sn_pos
+        lda fs_epos+1
+        sta sn_pos+1
+        lda #$81
+        sta fs_case
+        jmp sf_loop
+sf_ambig lda #E_BADNAME
+        sec
+        rts
+sf_end  cmp #E_EOF
+        bne sn_ret
+        bit fs_case
+        bpl sn_eof
+        ldx #EOS_DIRENT_SIZE-1
+sf_rest lda dentry,x
+        sta fs_ent,x
+        dex
+        bpl sf_rest
+        lda sn_pos
+        sta fs_epos
+        lda sn_pos+1
+        sta fs_epos+1
+        clc
+        rts
+sn_eof  lda #E_EOF
+        sec
+        rts
+
+* Probe a few records before the previous exact match in this directory.
+* Every miss returns to scan_name's ordinary scan from the header.
+sn_recent lda mode
+        and #$0F
+        cmp #$04
+        bne sr_no
+        lda sn_drv
+        cmp fs_drv
+        bne sr_no
+        lda sn_map
+        cmp fs_dmap
+        bne sr_no
+        lda sn_map+1
+        cmp fs_dmap+1
+        bne sr_no
+        lda fc_len2+NFCB
+        bne sr_no
+        lda fc_len1+NFCB       ; short directories are cheaper to scan in order
+        cmp #3
+        bcc sr_no
+        lda sn_pos
+        cmp fc_len0+NFCB
+        lda sn_pos+1
+        sbc fc_len1+NFCB
+        bcs sr_no
+        ldx #0
+sr_glob lda fs_pat,x
+        beq sr_start
+        cmp #'*'
+        beq sr_no
+        cmp #'?'
+        beq sr_no
+        inx
+        cpx #EOS_NAME_SIZE
+        bcc sr_glob
+sr_no   lda #0
+        sec
+        rts
+sr_start sec
+        lda sn_pos
+        sbc #4*EOS_DIRENT_SIZE
+        sta fc_pos0+NFCB
+        lda sn_pos+1
+        sbc #0
+        sta fc_pos1+NFCB
+        bcc sr_first
+        bne sr_probe
+        lda fc_pos0+NFCB
+        cmp #EOS_DIRENT_SIZE
+        bcs sr_probe
+sr_first lda #EOS_DIRENT_SIZE
+        sta fc_pos0+NFCB
+        lda #0
+        sta fc_pos1+NFCB
+sr_probe ldx #9               ; four previous entries, the hit, four following
+sr_next txa
+        pha
+        jsr dir_next
+        bcs sr_miss
+        jsr match
+        bcc sr_hit
+        pla
+        tax
+        dex
+        bne sr_next
+        lda #1
+        sec
+        rts
+sr_miss pla
+        lda #1
+        sec
+        rts
+sr_hit  pla
+        clc
+        rts
 
 * match: does fs_ent match the NUL-ended glob fs_pat? '?' matches one byte
 * and '*' matches zero or more bytes. Matching is exact-case and bounded by
@@ -1296,6 +1531,16 @@ mt1     lda fs_pat,x
         cmp #'?'
         beq mt_take
         cmp fs_ent+7,y
+        beq mt_take
+        lda fs_case
+        and #1
+        beq mt_retry
+        lda fs_pat,x
+        jsr foldcase
+        sta fs_t
+        lda fs_ent+7,y
+        jsr foldcase
+        cmp fs_t
         bne mt_retry
 mt_take inx
         iny
@@ -1342,6 +1587,13 @@ mt3     lda fs_t               ; every "only" bit (0-3) must be set
 mt_no   sec
         rts
 
+foldcase cmp #'a'
+        bcc fold_ret
+        cmp #'z'+1
+        bcs fold_ret
+        and #$DF
+fold_ret rts
+
 * name_dir: when name is not blank, fs_dmap becomes its subdirectory
 name_dir ldx #EOS_NAME_SIZE-1
 nd1     lda name,x
@@ -1359,10 +1611,12 @@ find_dir lda fs_dmap
         sta fs_pmap
         lda fs_dmap+1
         sta fs_pmap+1
+        lda #0
+        sta fs_case
         lda #NFCB
         sta fs_fcb
         jsr open_dir
-        bcs fdr_ret
+        jcs fdr_ret
 fdr1    jsr dir_next
         bcs fdr_nf
         lda fs_ent
@@ -1374,12 +1628,42 @@ fdr2    lda fs_cname,y
         cpy fs_ent+6
         bcs fdr1
         cmp fs_ent+7,y
+        beq fdr2n
+        lda fs_case
+        and #1
+        beq fdr1
+        lda fs_cname,y
+        jsr foldcase
+        sta fs_t
+        lda fs_ent+7,y
+        jsr foldcase
+        cmp fs_t
         bne fdr1
+fdr2n
         iny
         bne fdr2
 fdr2e   cpy fs_ent+6
         bne fdr1
-fdr3    jsr ent_pos
+fdr3    bit fs_case
+        bpl fdr_exact
+        lda #E_BADNAME         ; ambiguous folded directory component
+        sec
+        rts
+fdr_exact jsr ent_pos
+        lda fs_case
+        beq fdr_found
+        lda fs_ent+1
+        sta cd_map
+        lda fs_ent+2
+        sta cd_map+1
+        lda fs_epos
+        sta rn_ep
+        lda fs_epos+1
+        sta rn_ep+1
+        lda #$81
+        sta fs_case
+        jmp fdr1
+fdr_found
         lda fs_ent+1
         sta fs_dmap
         lda fs_ent+2
@@ -1388,6 +1672,28 @@ fdr3    jsr ent_pos
         rts
 fdr_nf  cmp #E_EOF
         bne fdr_err
+        bit fs_case
+        bmi fdr_saved
+        lda fs_compat
+        beq fdr_no
+        lda fs_case
+        bne fdr_no
+        lda #1
+        sta fs_case
+        jsr open_dir
+        bcs fdr_ret
+        jmp fdr1
+fdr_saved lda cd_map
+        sta fs_dmap
+        lda cd_map+1
+        sta fs_dmap+1
+        lda rn_ep
+        sta fs_epos
+        lda rn_ep+1
+        sta fs_epos+1
+        clc
+        rts
+fdr_no
         lda #E_PATH
 fdr_err sec
 fdr_ret rts
@@ -1521,5 +1827,7 @@ is_ret  rts
 
         icl 'fmsw.icl'
         icl 'fmsx.icl'
+
+extent_slots dta b(31,63,127)   ; (sector size - 4) / 4, by dv_geom
 
         icl 'tail.icl'

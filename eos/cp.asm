@@ -35,6 +35,9 @@ FILLEN  equ COMTAB+CT_FILLEN
         jmp clk_jf             ; $A009 JIFFY (_EOSDRV 5, CAR:JIFFY.SYS)
         jmp cp_one             ; $A00C XCOMLI: one line, back to the caller
         jmp cp_oend            ; $A00F XCOMLI: its line ended by an error
+        ert *<>CP_GETLINE
+        jmp read_command_line
+        jmp find               ; $A015 CIO mode 36 uses normal PATH search
 
 cp_main bit cp_xone           ; XCOMLI's line: a program of it ended
         bpl cm_n               ; with JMP (DOSVEC): the levels above the
@@ -263,6 +266,7 @@ cxs     lda COMFNAM+1,x
 cx0     jsr farcall            ; RUNEXT: an association?
         dta b(BK_LIB2),a(L2_RXFIND)
         bcs cx0a
+        jsr arg_parse          ; publish the rewritten command's arguments
         jmp cl_parse
 cx0a    bit cx_on
         bpl cx_com
@@ -460,7 +464,7 @@ pips6     lda LBUFF,x
         beq pips7
         sta P_TMP,x
         inx
-        cpx #31
+        cpx #P_TMP_SIZE-1
         bcc pips6
 pips7     lda #EOL
         sta P_TMP,x
@@ -2084,8 +2088,14 @@ tr1     lda CP_NAME,y
         beq tr1a
         bit cp_fl              ; bare command names use the lowercase default;
         bmi tr1a               ; an explicit device/path remains exact-case
-        jsr farcall
-        dta b(BK_LIB),a(L_TOLOWER)
+        bit dc_st              ; CIO mode 36 tries exact case first
+        bmi tr1a
+        and #$7F
+        cmp #'A'
+        bcc tr1a
+        cmp #'Z'+1
+        bcs tr1a
+        ora #$20
 tr1a
         sta COMFNAM,x
         inx
@@ -2496,6 +2506,21 @@ ps1     lda prret,x
 prret   dta c'   Press <RETURN> to continue '
 prret_end equ *
 
+* Read a command line from E: into the 128 contiguous COMTAB line bytes.
+* CIO returns status in Y.
+read_command_line ldx #0
+        lda #C_GETR
+        sta IOCB0+ICCOM
+        lda #<LBUF
+        sta IOCB0+ICBAL
+        lda #>LBUF
+        sta IOCB0+ICBAH
+        lda #128
+        sta IOCB0+ICBLL
+        lda #0
+        sta IOCB0+ICBLH
+        jmp CIOV
+
 * ---- PAUSE [seconds] -----------------------------------------------------------
 c_pause jsr farcall
         dta b(BK_LIB),a(L_GETNUM)
@@ -2869,7 +2894,15 @@ c_basic jsr farcall
         beq c_basic
 cb_bad  lda #E_BADPARM
         jmp fail
-cb_go   jmp k_basic
+cb_go   lda #0
+        sta WARMST             ; start BASIC fresh after an OS warm reset too
+        ldx #$FF
+        txs
+        lda #>(kb_run-1)
+        pha
+        lda #<(kb_run-1)
+        pha
+        jmp k_basic
 
 * ---- COLD, VER ---------------------------------------------------------------------
 c_cold  jsr farcall             ; /N (and /C: no cartridge rides on

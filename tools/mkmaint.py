@@ -11,7 +11,9 @@ startup files. EOS itself is never loaded from disk: its cartridge starts
 it and tells the OS not to boot a disk.
 
   EOS_U1MB.ROM, EOS_U1MB.MD5   the U1MB slot image and its MD5
-  U1MBFLSH U1MBCHK             write / check the image (EOS Toolkit)
+  U1MBFLSH U1MBCHK             write / check the U1MB image
+  EOSIDE.ROM, EOSIDE.MD5       the IDE Plus SDX-slot image and MD5
+  IDEFLSH                     write the IDE Plus image
   APT FORMAT                   partition, make file systems (EOS's CAR:)
   MD5 MEMINFO MACH             check files, memory, the machine (Toolkit)
   MAN/*.MAN                    their pages (TYPE MAN>APT.MAN)
@@ -30,9 +32,10 @@ import sdfs  # noqa: E402
 B = ROOT / 'build'
 TOTAL = 4096
 SECLEN = 256                      # 1 MiB native EOSFS maintenance disk
-TOOLKIT = ['U1MBFLSH', 'U1MBCHK', 'MD5', 'MEMINFO', 'MACH']
+TOOLKIT = ['U1MBFLSH', 'U1MBCHK', 'IDEFLSH', 'MD5', 'MEMINFO', 'MACH']
 CARCMD = ['APT', 'FORMAT']
 PAGES = {'U1MBFLSH': ROOT / 'toolkit/man/U1MBFLSH.txt', 'U1MBCHK': ROOT / 'toolkit/man/U1MBCHK.txt',
+         'IDEFLSH': ROOT / 'toolkit/man/IDEFLSH.txt',
          'MD5': ROOT / 'toolkit/man/MD5.txt', 'MEMINFO': ROOT / 'toolkit/man/MEMINFO.txt',
          'MACH': ROOT / 'toolkit/man/MACH.txt'}
 CARPAGES = ['APT', 'FORMAT', 'IDEPLUS', 'U1MB']
@@ -64,6 +67,12 @@ setup SDX off, EOS.car cartridge in.
   format /QQ D2: NAME
 4 IDE2.0PLUS BIOS 2.1: IDEPLUS>BIOS21
   (when the disk has it)
+5 Install EOS in the IDE Plus SDX slot
+  (at least 14 free memory banks):
+  md5 eoside.rom
+  ideflsh eoside.rom
+  answer Y; wait for the restart.
+  The separate IDE Plus BIOS is kept.
 
 Help: type man/u1mbflsh.man and so on.
 The full test: docs/HARDWARE_TEST.md'''
@@ -76,7 +85,8 @@ def ascii_lines(text):
 def main():
     out = Path(sys.argv[1]).resolve()
     rom = B / 'EOS_U1MB.rom'
-    need = [rom] + [B / 'etk' / (t + '.COM') for t in TOOLKIT] + \
+    ide_rom = B / 'EOS_IDEPLUS.rom'
+    need = [rom, ide_rom] + [B / 'etk' / (t + '.COM') for t in TOOLKIT] + \
            [B / 'eos' / 'car' / (c + '.COM') for c in CARCMD]
     missing = [str(p) for p in need if not p.exists()]
     if missing:
@@ -92,6 +102,9 @@ def main():
     data = rom.read_bytes()
     put('EOS_U1MB.ROM', data)
     put('EOS_U1MB.MD5', ascii_lines(hashlib.md5(data).hexdigest().upper() + '  EOS_U1MB.ROM'))
+    data = ide_rom.read_bytes()
+    put('EOSIDE.ROM', data)
+    put('EOSIDE.MD5', ascii_lines(hashlib.md5(data).hexdigest().upper() + '  EOSIDE.ROM'))
     for t in TOOLKIT:
         put(t + '.COM', (B / 'etk' / (t + '.COM')).read_bytes())
     for c in CARCMD:

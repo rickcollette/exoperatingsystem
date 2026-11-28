@@ -25,6 +25,7 @@ driver, no RAM disk, so the flasher has room for the image) and
 | --- | --- |
 | `eos_u1mb.rom`, `eos_u1mb.md5` | the U1MB slot image and its MD5 |
 | `u1mbflsh.com`, `u1mbchk.com` | write / check the image |
+| `eoside.rom`, `eoside.md5`, `ideflsh.com` | the IDE Plus SDX-slot image, checksum and flasher |
 | `apt.com`, `format.com` | partition the hard disk, make file systems |
 | `md5.com`, `meminfo.com`, `mach.com` | check files, memory, the machine |
 | `man/*.man` | their help pages: `type man/apt.man` |
@@ -148,3 +149,26 @@ files.
 
 Send the notes from each step. For anything that differs, the exact
 message and what was on the screen before it help most.
+
+## IDE Plus 2.0 SDX-slot installation
+
+This is a separate setup: EOS runs from the IDE Plus SDX chip. Boot the IDE
+Plus's existing SDX with `EOSIDE.atr` on a serial drive. Leave the RAM disk
+off so that at least 14 extended 16 KiB banks are free. At the SDX prompt:
+
+    IDEFLSH D1:EOSIDE.ROM
+
+Use the drive letter holding the ATR. Answer `Y` and wait for the cold start
+into EOS. Keep the IDE Plus SDX module enabled. `IDEFLSH` checks the image,
+bank latch, flash ID and five sector protection bits before erasing. It
+writes the first five sectors of the SDX flash and verifies them. The
+separate PBI BIOS is not changed. For a
+later update, boot the installed EOS with `EOSMAINT.atr` in D1: and run
+`IDEFLSH EOSIDE.ROM`.
+
+In Altirra, both paths worked with the IDE Plus storage write protect switch
+on. That switch protects the storage device and did not block SDX flashing.
+The image and the upper flash sectors were byte checked after installation.
+Altirra does not natively emulate protected SDX flash sectors. A test build
+simulates a protected sector and confirms that the flasher refuses before
+erase with the chip unchanged. Real hardware has not yet been verified.

@@ -204,7 +204,7 @@ l2_cpy  lda zp_p
         adc #>$4200
         sta zp_t+1
         ldy bf_drv,x           ; pages: 2 for 512-byte sectors, else 1
-        lda dv_szhi,y
+        lda dv_geom,y
         lsr @
         clc
         adc #1

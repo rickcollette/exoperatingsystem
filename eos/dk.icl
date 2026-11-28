@@ -1,7 +1,6 @@
 * DOSKEY.SYS (included in lib2.asm): the command line at the prompt.
-* dk_default: the default command editor and its small history at MEMLO.
-* dk_load: DOSKEY [aliases file] [/X] installs an independent editor area
-* when its optional aliases and command chaining are requested.
+* dk_default: history in the L2 bank's spare page or at MEMLO.
+* dk_load: DOSKEY [aliases file] [/X] adds aliases and a chaining buffer.
 * dk_line, instead of the E: line, reads the keys itself: left and right
 * arrows, BACKSPACE, characters inserted at the cursor; up arrow, CTRL-P
 * or F1 the previous line of the history, down arrow, CTRL-N or F2 the
@@ -26,11 +25,39 @@ dk_fid  equ LBUFF+$40-5
 
 dk_default lda #0              ; default editor: history, no aliases or /X
         sta dk_x
-        sta dk_na
-        jmp dl_new
+        sta dk_al
+        sta dk_al+1
+        sta dk_pend
+        jsr dk_hist_init
+        lda #$80
+        sta dk_on
+        rts
+
+* Keep history on RESET if the backing bank is the same. A reassigned
+* bank begins with empty history, without touching its former contents.
+dk_rebase lda l2_pb
+        cmp dk_hpb
+        beq db_ret
+dk_hist_init lda #0
+        sta dk_hn
+        sta dk_hw
+        lda l2_pb
+        sta dk_hpb
+        beq dh_main
+        lda #<L2_HISTORY
+        sta dk_h
+        lda #>L2_HISTORY
+        sta dk_h+1
+        rts
+dh_main lda MEMLO
+        sta dk_h
+        lda MEMLO+1
+        sta dk_h+1
+        inc MEMLO+1            ; four 64-byte slots
+db_ret  rts
 
 dk_load lda #$40              ; full DOSKEY: aliases and & workspace
-        sta dk_x
+        sta dk_flags
         lda #0
         sta dk_na
 dl0     jsr farcall
@@ -42,9 +69,9 @@ dl0     jsr farcall
         lda COMTAB+CT_COMFNAM+1
         cmp #'X'
         bne dl0
-        lda dk_x
+        lda dk_flags
         ora #$80
-        sta dk_x
+        sta dk_flags
         jmp dl0
 dl1     ldx #0                 ; the aliases file's name, kept
 dl1a    lda COMTAB+CT_COMFNAM,x
@@ -54,34 +81,11 @@ dl1a    lda COMTAB+CT_COMFNAM,x
         bne dl1a
         dec dk_na
         jmp dl0
-dl_mem
-dl_new  lda MEMLO              ; the history at MEMLO
-        sta dk_h
-        lda MEMLO+1
-        sta dk_h+1
-        lda #0
-        sta dk_hn
-        sta dk_hw
-        sta dk_al
-        sta dk_al+1
-        sta dk_pend
-        bit dk_x               ; plain default: history only; explicit
-        bvc dl_small           ; DOSKEY also reserves its & command buffer
-        lda #<(DK_N*DK_LSIZE+128)
-        ldx #>(DK_N*DK_LSIZE+128)
-        bne dl_size
-dl_small lda #<(DK_N*DK_LSIZE)
-        ldx #>(DK_N*DK_LSIZE)
-dl_size clc
-        adc dk_h
-        sta addpos
-        sta dk_a
-        txa
-        adc dk_h+1
-        sta addpos+1
-        sta dk_a+1
+dl_mem  lda #0
+        sta bytbuf
+        sta bytbuf+1
         bit dk_na
-        bpl dl_end
+        bpl dl_commit
         ldx #0
 dl2     lda dk_fn,x
         sta COMTAB+CT_COMFNAM,x
@@ -98,6 +102,7 @@ dl2     lda dk_fn,x
         sta scan
         jsr farcall
         dta b(BK_LIB),a(L_FOPEN)
+        jsr dl_base
         lda #<DK_AMAX
         sta bytbuf
         lda #>DK_AMAX
@@ -108,11 +113,16 @@ dl2     lda dk_fn,x
         dta b(BK_LIB),a(L_FREAD)
         jsr farcall
         dta b(BK_LIB),a(L_FCLOSE)
+dl_commit jsr dl_base
+        lda addpos
+        sta dk_a
+        lda addpos+1
+        sta dk_a+1
         lda bytbuf
         sta dk_al
         lda bytbuf+1
         sta dk_al+1
-dl_end  lda dk_a               ; MEMLO past the aliases, a 0 after them
+        lda dk_a               ; MEMLO past the aliases, a 0 after them
         clc
         adc dk_al
         sta dk_p
@@ -129,8 +139,20 @@ dl_end  lda dk_a               ; MEMLO past the aliases, a 0 after them
         lda dk_p+1
         adc #0
         sta MEMLO+1
-        lda #$80
-        sta dk_on
+        lda dk_flags
+        sta dk_x
+        lda #0
+        sta dk_hn
+        sta dk_hw
+        sta dk_pend
+        rts
+dl_base lda MEMLO              ; 128-byte & area, then aliases
+        clc
+        adc #128
+        sta addpos
+        lda MEMLO+1
+        adc #0
+        sta addpos+1
         rts
 
 * dk_line: the next command line to LBUF; Y = status
@@ -279,6 +301,14 @@ dk_show jsr dk_wipe
         lda dk_hi
         bmi ds_end             ; past the newest: empty
         jsr dk_ent
+        php
+        sei
+        lda PORTB
+        pha
+        lda dk_hpb
+        beq ds_copy
+        sta PORTB
+ds_copy
         ldy #0                 ; (copied first: PUTC uses fadr)
 ds1     lda (dk_p),y
         cmp #EOL
@@ -287,7 +317,10 @@ ds1     lda (dk_p),y
         iny
         cpy #DK_LSIZE-1
         bcc ds1
-ds2     sty dk_len
+ds2     pla
+        sta PORTB
+        plp
+        sty dk_len
         sty dk_cur
         ldy #0
 ds3     cpy dk_len
@@ -353,6 +386,14 @@ de2     lda #EOL
         beq dk_done
         lda dk_hn
         jsr dk_ent
+        php
+        sei
+        lda PORTB
+        pha
+        lda dk_hpb
+        beq de_copy
+        sta PORTB
+de_copy
         ldy #0
 de3     cpy dk_len
         beq de4
@@ -364,6 +405,9 @@ de3     cpy dk_len
         bne de3
 de4     lda #EOL
         sta (dk_p),y
+        pla
+        sta PORTB
+        plp
         lda dk_hn
         clc
         adc #1
@@ -434,13 +478,13 @@ dn4     lda #EOL
         sta LBUF,x
         ldy #1
         rts
-* dk_pp: dk_p = the & parts' place (after the history)
-dk_pp   lda dk_h
-        clc
-        adc #<(DK_N*DK_LSIZE)
+* dk_pp: dk_p = the & parts' place, immediately before aliases
+dk_pp   lda dk_a
+        sec
+        sbc #128
         sta dk_p
-        lda dk_h+1
-        adc #>(DK_N*DK_LSIZE)
+        lda dk_a+1
+        sbc #0
         sta dk_p+1
         rts
 dk_dir  dta c'DIR',b(EOL)

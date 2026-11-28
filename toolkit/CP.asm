@@ -1,13 +1,14 @@
 ; EOS Toolkit: CP, copy one file to another with native quoted argv.
 ;   cp source destination
-; Files are streamed through a fixed 256-byte buffer.  Existing destinations
-; are replaced; copying a path onto itself is rejected before it is opened.
+; Use the largest transient buffer that fits to reduce same-drive head
+; switches, with a 256-byte fallback. Existing destinations are replaced.
 U_ARGC smb 'U_ARGC'
 U_ARGV smb 'U_ARGV'
 FOPEN  smb 'FOPEN'
 FREAD  smb 'FREAD'
 FWRITE smb 'FWRITE'
 FCLOSE smb 'FCLOSE'
+MALLOC smb 'MALLOC'
 U_FAIL smb 'U_FAIL'
 PRINTF smb 'PRINTF'
 FILE_P smb 'FILE_P'
@@ -21,6 +22,10 @@ bytbuf  equ $0785
 memreix equ $0787
 EOL     equ $9B
 ptr     equ $80
+CP_PAGES equ 128
+CP_MEDIUM_PAGES equ 64
+CP_FOUR_PAGES equ 16
+CP_SMALL_PAGES equ 4
 
         blk reloc main
 start   jsr U_ARGC
@@ -59,7 +64,25 @@ usage   jsr PRINTF
         dta c'Use: cp source destination',EOL,0
         rts
 
-open    lda a_src
+open    lda #CP_PAGES
+        jsr allocbuf
+        bpl bufok
+        lda #CP_MEDIUM_PAGES
+        jsr allocbuf
+        bpl bufok
+        lda #CP_FOUR_PAGES
+        jsr allocbuf
+        bpl bufok
+        lda #CP_SMALL_PAGES
+        jsr allocbuf
+        bmi open_src
+bufok   lda addpos
+        sta a_buffer
+        lda addpos+1
+        sta a_buffer+1
+        lda bytbuf+1
+        sta bufpages
+open_src lda a_src
         ldx a_src+1
         jsr setfp
         lda #4
@@ -117,11 +140,16 @@ setbuf  lda a_buffer
         sta addpos+1
         lda #0
         sta bytbuf
-        lda #1
+        lda bufpages
         sta bytbuf+1
         lda #0
         sta memreix
         rts
+allocbuf sta bytbuf+1
+        lda #0
+        sta bytbuf
+        tax
+        jmp MALLOC
 setfp   sta FILE_P
         stx FILE_P+1
         rts
@@ -167,6 +195,7 @@ count   dta a(0)
 a_src   dta a(src)
 a_dst   dta a(dst)
 a_buffer dta a(buffer)
+bufpages dta b(1)
 src     :128 dta 0
 dst     :128 dta 0
 buffer  :256 dta 0

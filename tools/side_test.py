@@ -7,7 +7,7 @@ from the flash's banks, BASIC entered and left with DOS: the cartridge off
 and on again), survives a warm reset and reads the file back.
 
 With a CompactFlash card (SIDE, SIDE2, MyIDE II: "<name>-cf"): an APT
-table at LBA 0 maps a 512-byte SDFS partition to D2:; EOS's own driver
+table at LBA 0 maps a 512-byte EOSFS partition to D2:; EOS's own driver
 (eos/ide.icl) lists it, reads a file, writes one, and APT shows the table;
 the host checks the partition afterwards.
 
@@ -15,7 +15,6 @@ usage: side_test.py [name ...]      (default: all)
 
 Needs what tools/emu.py needs.
 """
-import shutil
 import sys
 from pathlib import Path
 
@@ -34,7 +33,7 @@ CARTS = {
     'side3': ('side3', 'EOS_SIDE3.rom'),
 }
 PAYLOAD = b'FLASH CART WRITE OK\x9bwritten by EOS\x9b'
-BASIC = ['10 PRINT "BASIC";" OK"', '20 DOS', 'RUN']
+BASIC = ['PRINT "BASIC OK"', 'DOS']
 
 
 def label(name, sym):
@@ -51,16 +50,13 @@ def run(name):
     if not rom.exists():
         return ['no %s (make flash)' % rom]
     e = []
-    tree = OUT / (name + '-tree')
-    shutil.rmtree(tree, ignore_errors=True)
-    tree.mkdir(parents=True)
-    (tree / 'WRITE.IN').write_bytes(PAYLOAD)
-    (tree / 'GO.TXT').write_bytes(emu.atascii(BASIC))
-    (tree / 'EOSAUTO.BAT').write_bytes(emu.atascii(['COPY WRITE.IN WRITE.OUT',
-                                                     'TYPE CAR:ALIASES.INI',
-                                                     'BASIC /I <<D1:GO.TXT']))
     atr = OUT / (name + '.atr')
-    emu.mkatr(atr, tree, ['EOSAUTO.BAT', 'WRITE.IN', 'GO.TXT'], 92160)
+    sdfs.build(str(atr), 720, 128, {
+        'WRITE.IN': PAYLOAD,
+        'GO.TXT': emu.atascii(BASIC),
+        'basicprobe.bat': emu.atascii(['BASIC /I <<D1:GO.TXT']),
+        'autoexec.bat': emu.atascii(['CP WRITE.IN write.out', 'TYPE CAR:aliases.ini']),
+    }, eosfs=True)
     mem = OUT / (name + '.bin')
     mem.unlink(missing_ok=True)
     cmds = ['bp $%04X ".writemem %s 0 L10000; g"' % (label(name, 'k_prompt'), emu.win(mem))]
@@ -76,18 +72,24 @@ def run(name):
         m2 = T.wait_dump(mem, 60)
         if m2 is not None:
             mem.unlink()
-            emu.type_line(wid, 'TYPE WRITE.OUT')
+            emu.type_line(wid, 'type write.out')
             m2 = T.wait_dump(mem, 60)
+        basic = None
+        if m2 is not None:
+            mem.unlink()
+            emu.type_keys(wid, '-basicprobe')
+            basic = T.wait_dump(mem, 30)
         emu.screenshot(OUT / (name + '.png'))
     first, after = T.screen(m), T.screen(m2) if m2 else []
     check = T.check
-    check(any('EOS' in s and 'Extendable' in s for s in first), 'no EOS banner', e)
-    check('XCOPY=COPY /R' in first, 'CAR:ALIASES.INI not read', e)
-    check('BASIC OK' in first, 'BASIC did not run (or EOS did not come back)', e)
+    check(any(s.startswith('EOS v') for s in first), 'no EOS banner', e)
+    check('XCOPY=COPY /R' in first, 'CAR:aliases.ini not read', e)
+    check(basic is not None and 'BASIC OK' in T.screen(basic),
+          'BASIC after warm reset did not return to the prompt', e)
     check('FLASH CART WRITE OK' in after, 'WRITE.OUT not read after the warm reset', e)
     vol = sdfs.Volume(str(atr))
     files = dict((n, en.get('data')) for n, en in vol.check())
-    check(not vol.errors and files.get('/WRITE.OUT') == PAYLOAD, 'D1:WRITE.OUT on the host', e)
+    check(not vol.errors and files.get('/write.out') == PAYLOAD, 'D1:write.out on the host', e)
     return e
 
 
@@ -97,8 +99,8 @@ CF_PAYLOAD = b'CF WRITE OK\x9bwritten through EOS\'s own driver\x9b'
 
 
 def cf_image(path):
-    part = OUT / 'cf-part.atr'
-    sdfs.build(str(part), PART_SIZE, 512, {'HELLO.TXT': b'CF PARTITION READ OK\x9b'})
+    part = path.with_suffix('.partition.atr')
+    sdfs.build(str(part), PART_SIZE, 512, {'HELLO.TXT': b'CF PARTITION READ OK\x9b'}, eosfs=True)
     raw = part.read_bytes()[16:]
     img = bytearray(CF_SECTORS * 512)
     img[:512] = apt.new_table([{'start': PART_START, 'size': PART_SIZE}], {2: 1})
@@ -122,19 +124,15 @@ def run_cf(name):
     rom = emu.BUILD / rom
     hd = OUT / (name + '-cf.img')
     cf_image(hd)
-    tree = OUT / (name + '-cf-tree')
-    shutil.rmtree(tree, ignore_errors=True)
-    tree.mkdir(parents=True)
-    (tree / 'WRITE.IN').write_bytes(CF_PAYLOAD)
-    (tree / 'Y.TXT').write_bytes(emu.atascii(['Y']))
-    (tree / 'MST.COM').write_bytes((emu.BUILD / 'eos' / 'MST.COM').read_bytes())
-    (tree / 'EOSAUTO.BAT').write_bytes(emu.atascii(['DIR D2:', 'TYPE D2:HELLO.TXT',
-                                                     'COPY WRITE.IN D2:WRITE.OUT',
-                                                     'TYPE D2:WRITE.OUT', 'APT',
-                                                     'APT NEW 512K <<Y.TXT >>N.TXT',
-                                                     'APT >>T.TXT', 'MST >>M.TXT']))
     atr = OUT / (name + '-cf.atr')
-    emu.mkatr(atr, tree, ['EOSAUTO.BAT', 'WRITE.IN', 'Y.TXT', 'MST.COM'], 92160)
+    sdfs.build(str(atr), 720, 128, {
+        'WRITE.IN': CF_PAYLOAD,
+        'Y.TXT': emu.atascii(['Y']),
+        'mst.com': (emu.BUILD / 'eos' / 'MST.COM').read_bytes(),
+        'autoexec.bat': emu.atascii(['DIR D2:/', 'TYPE D2:HELLO.TXT',
+                                    'CP WRITE.IN D2:WRITE.OUT', 'TYPE D2:WRITE.OUT', 'APT',
+                                    'APT NEW 512K <<Y.TXT >>N.TXT', 'APT >>T.TXT', 'MST >>M.TXT']),
+    }, eosfs=True)
     mem = OUT / (name + '-cf.bin')
     mem.unlink(missing_ok=True)
     cmds = ['bp $%04X ".writemem %s 0 L10000; g"' % (label(name, 'k_prompt'), emu.win(mem))]
@@ -150,7 +148,7 @@ def run_cf(name):
     lines = T.screen(m)
     e = []
     check = T.check
-    check(any('HELLO    TXT' in x for x in lines), 'DIR D2: shows no HELLO.TXT', e)
+    check(any('HELLO.TXT' in x for x in lines), 'DIR D2: shows no HELLO.TXT', e)
     check('CF PARTITION READ OK' in lines, 'TYPE D2:HELLO.TXT', e)
     check('CF WRITE OK' in lines, 'D2:WRITE.OUT not read back', e)
     check(any(x.startswith('APT on unit 1, table at LBA 0') for x in lines) and
@@ -176,7 +174,7 @@ def main():
     for name in sys.argv[1:] or list(CARTS) + ['side-cf', 'side2-cf', 'myide2-cf', 'side3-cf']:
         e = run_cf(name[:-3]) if name.endswith('-cf') else run(name)
         print('%-10s %s  %s' % (name, 'FAIL' if e else 'PASS', ', '.join(e) or (
-              'APT partition as D2: (EOS\'s driver): DIR, TYPE, COPY to it, read back, '
+              'APT partition as D2: (EOS\'s driver): DIR, TYPE, CP to it, read back, '
               'APT, APT NEW 512K (DEVINFO, table written), multi-sector reads and writes; '
               'partition checked on the host' if name.endswith('-cf') else
               'prompt, batch file, CAR: file read, BASIC and back, file written; '

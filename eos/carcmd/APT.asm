@@ -465,7 +465,7 @@ li3     lda row
         dta a(row)
         jmp li6
 li4     jsr which
-        sta kwc
+        sta val
         bne li5
         jsr PRINTF
         dta c'D%b: not a listed partition',EOL,0
@@ -1255,7 +1255,7 @@ kw      ldy #0
 kw1     ldx #0
 kw2     lda kwtab,y
         beq kw_no
-        sta val
+        sta kwc
         lda COMTAB+$21,x
         and #$DF
         cmp kwc

@@ -1,22 +1,22 @@
 #!/usr/bin/env python3
-"""Build a raw 320 KiB EOS image for the U1MB SDX ROM slot.
+"""Build a raw EOS image for a banked SDX ROM slot.
 
-Unlike mkcarx.py, this image has no CART header.  EOS is assembled with
-U1MB-specific fixed-register bank selection, then packed in the standard
-EOS module order as 8 KiB banks followed by erased flash banks.  U1MB
-firmware remains responsible for selecting/configuring its SDX slot.
+The image has no CART header. The target supplies its own bank-selection
+code. EOS modules are packed in standard order as 8 KiB banks and padded
+to the size the installer writes.
 
-usage: mku1mb.py out.rom bank0.bin [bank1.bin ...]
+usage: mku1mb.py out.rom [--ideplus] bank0.bin [bank1.bin ...]
 """
 from pathlib import Path
 import sys
 
 BANK = 0x2000
 SLOT_BANKS = 40
+IDEPLUS_BANKS = 40
 TAIL = 16
 
 
-def build(paths):
+def build(paths, slot_banks=SLOT_BANKS, staged_banks=None):
     banks = []
     for path in paths:
         raw = Path(path).read_bytes()
@@ -25,21 +25,27 @@ def build(paths):
         banks.extend(raw[i:i + BANK] for i in range(0, len(raw), BANK))
     if not banks:
         raise ValueError("no bank images supplied")
-    if len(banks) > SLOT_BANKS:
-        raise ValueError(f"EOS uses {len(banks)} banks; U1MB SDX slot holds {SLOT_BANKS}")
+    if len(banks) > slot_banks:
+        raise ValueError(f"EOS uses {len(banks)} banks; image holds {slot_banks}")
+    if staged_banks is not None and len(banks) > staged_banks:
+        raise ValueError(f"EOS uses {len(banks)} banks; IDE Plus flasher stages {staged_banks}")
     tail = banks[0][-TAIL:]
     if any(bank[-TAIL:] != tail for bank in banks):
         raise ValueError("bank tails differ")
     erased = b"\xff" * (BANK - TAIL) + tail
-    return b"".join(banks) + erased * (SLOT_BANKS - len(banks))
+    return b"".join(banks) + erased * (slot_banks - len(banks))
 
 
 def main():
     if len(sys.argv) < 3:
         sys.exit(__doc__.split("usage:", 1)[1].strip())
     out, *inputs = sys.argv[1:]
+    ideplus = inputs[0] == '--ideplus'
+    if ideplus:
+        inputs.pop(0)
     try:
-        image = build(inputs)
+        image = build(inputs, IDEPLUS_BANKS if ideplus else SLOT_BANKS,
+                      staged_banks=28 if ideplus else None)
     except (OSError, ValueError) as exc:
         sys.exit(f"mku1mb: {exc}")
     Path(out).write_bytes(image)

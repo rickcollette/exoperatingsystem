@@ -45,8 +45,7 @@ E_TOOMANY equ 161
         jmp l2_drop1           ; $A042
         jmp xbounce            ; $A045 the FMS's bounce (bounce.icl)
         jmp mt_fresh           ; $A048 the FMS's mount: the same disk? (fw.icl)
-        rts                    ; $A04B reserved
-        dta b(0,0)
+        jmp d_ppos             ; $A04B DOS 2 / MyDOS POINT or FSEEK
 
 * The D: entries keep the page 0 bytes EOS uses ($15-$16, $43-$48) for the
 * caller, as SDX leaves them: resident programs keep pointers there across
@@ -232,7 +231,18 @@ ci_j    jsr sc_mark
 rt_read ldx #5
 rr1     stx ck_x
         jsr k_rt8
+        cmp #10
         bcs rr_no
+        cpx #10
+        bcs rr_no
+        asl @                  ; tens * 10 + units
+        sta ck_r               ; clock conversion scratch
+        asl @
+        asl @
+        adc ck_r
+        sta ck_r
+        txa
+        adc ck_r
         ldx ck_x
         cmp rt_max,x
         bcs rr_no
@@ -716,10 +726,14 @@ d_open  stx dc_x
         bpl do0
         sta dn_dir
 do0     jsr d_name
-        bcs d_oerr
+        jcs d_oerr
+        lda #1                 ; program-facing CIO lookup accepts unique case folds
+        sta fs_compat
         lda ICAX1Z
-        cmp #6                 ; 6: the directory listed as Atari DOS 2
+        and #$3F               ; 6 with optional SDX scan/long bits
+        cmp #6
         beq d_dir              ; lists it (FDOPEN $0B: names, sectors, free)
+        lda ICAX1Z
         sta mode
         and #$40               ; +64: scan for the attributes in ICAX2
         beq do5
@@ -742,19 +756,46 @@ do6     sta scan
 do6a    sta mode
 do7     ldy #9                 ; kd_open
         jsr jkernel
+        bpl do_opened
+        cmp #170               ; mode 36: search $PATH after the direct open
+        bne d_oerr
+        pha
+        lda ICAX1Z
+        cmp #36
+        beq do_search
+        pla
+        jmp d_oerr
+do_search pla
+        jsr farcall
+        dta b(BK_LIB2),a(L2_CIOFIND)
+do_opened
         bmi d_oerr
+        lda #0
+        sta fs_compat
         ldx dc_x
         lda file_id
         sta IOCB0+ICAX6,x
         ldy #1
         rts
-d_dir   lda #$0B
-        sta mode
-        lda #0                 ; (directories too)
+d_dir   lda ICAX1Z
+        and #$40
+        beq dd_fmt
+        lda ICAX2Z             ; SDX scan mask when mode has +64
         sta scan
+        lda ICAX1Z
+        and #$80               ; +128 selects long listing
+        sta mode
+        jmp dd_open
+dd_fmt  lda #0                 ; formatted listing attributes in aux2
+        sta scan
+        lda ICAX2Z
+        sta mode
+dd_open
         jsr farcall
         dta b(BK_LIB2),a(L2_FDOPEN6)
         bmi d_oerr
+        lda #0
+        sta fs_compat
         ldx dc_x
         lda #D_LIST
         sta IOCB0+ICAX6,x
@@ -762,6 +803,8 @@ d_dir   lda #$0B
         rts
 d_oerr  ldx dc_x                ; a failed OPEN: no file (CIO calls CLOSE
         pha                    ; all the same)
+        lda #0
+        sta fs_compat
         lda #D_NONE
         sta IOCB0+ICAX6,x
         pla
@@ -784,58 +827,9 @@ d_nofn  lda #E_NOFUNC
 d_err   tay
         rts
 
-* d_name: Dn: (the unit CIO found) and the name given to CIO, after its
-* device part, to dc_name; FILE_P at it; through U_GEFINA (C=1, A=status)
-d_name  lda #'D'
-        sta dc_name
-        lda ICDNOZ
-        ldx #1
-        cmp #10
-        bcc dn1
-        sbc #10
-        pha
-        lda #'1'
-        sta dc_name,x
-        inx
-        pla
-dn1     ora #'0'
-        sta dc_name,x
-        inx
-        lda #':'
-        sta dc_name,x
-        inx
-        ldy #0                 ; skip CIO's device part
-dn2     lda (ICBALZ),y
-        iny
-        cmp #':'
-        beq dn3
-        cpy #4
-        bcc dn2
-        ldy #0
-dn3     lda (ICBALZ),y
-        sta dc_name,x
-        cmp #EOL
-        beq dn4
-        iny
-        inx
-        cpx #67
-        bcc dn3
-        lda #EOL
-        sta dc_name,x
-dn4     lda dn_dir             ; (BW-DOS's 4+32: NAME> names the directory)
-        beq dn5
-        lda #'/'
-        sta dc_name,x
-        lda #EOL
-        sta dc_name+1,x
-        lda #0                 ; (this OPEN only)
-        sta dn_dir
-dn5     lda #<dc_name
-        sta FILE_P
-        lda #>dc_name
-        sta FILE_P+1
-        jsr farcall
-        dta b(BK_LIB),a(L_GEFINA2)
+* d_name: parse the CIO name and unit without staging a second filename.
+d_name  jsr farcall
+        dta b(BK_LIB),a(L_GECIO)
         rts
 
 d_close jsr d_fid
@@ -941,11 +935,13 @@ d_spec  stx dc_x
         sta addpos+1
         lda IOCB0+ICAX5,x
         sta addpos+2
+        jsr ds_dos2
         ldy #2                 ; kd_pos
 ds_k    jsr jkernel
         tay
         rts
-ds_note ldy #3                 ; kd_gtpos
+ds_note jsr ds_dos2
+        ldy #3                 ; kd_gtpos
         bne ds_pos
 ds_len  ldy #4                 ; kd_gtlen
 ds_pos  jsr jkernel
@@ -960,6 +956,10 @@ ds_pos  jsr jkernel
         ldy #1
         rts
 ds_name lda ICCOMZ             ; the commands on names
+        cmp #40                ; SDX binary loader, mode in ICAX2
+        jeq ds_load
+        cmp #254               ; interactive formatter
+        jeq ds_format
         cmp #47                ; 47: the disk's information (SpartaDOS's
         jeq ds_chk             ; CHKDSK) to the buffer ICBLL/ICBLH points at
         ldy #ds_n-1
@@ -977,6 +977,13 @@ ds2     lda ds_fn,y
         lda ICCOMZ
         cmp #32
         bne ds3
+        lda ICAX2Z             ; XIO 32 aux2 bit 7 selects RENDIR
+        and #$80
+        lsr @
+        lsr @
+        lsr @
+        lsr @
+        sta scan
         jsr farcall            ; rename: OLD NEW
         dta b(BK_LIB),a(L_RENM)
         tay
@@ -984,18 +991,16 @@ ds2     lda ds_fn,y
 ds3     cmp #49
         bne ds4
         lda ICAX1Z             ; attributes: bits to set, bits to clear
-        and #$07
-        sta attr
-        lda ICAX2Z
-        and #$07
-        asl @
-        asl @
-        asl @
-        asl @
-        ora attr
+        and #$77
         sta attr
 ds4     lda #0
         sta scan
+        lda ICCOMZ
+        cmp #49
+        bne ds4a
+        lda ICAX2Z             ; XIO 49 aux2 selects matched attributes
+        sta scan
+ds4a
         lda ICCOMZ
         cmp #41                ; drive and directory: CHDIR, then the drive
         bne ds5
@@ -1014,6 +1019,18 @@ ds_cmd  dta b(32,33,35,36,41,42,43,44,45,49)
 ds_n    equ *-ds_cmd
 ds_fn   dta b(11,12,13,13,16,14,15,16,18,13)
 ds_atr  dta b(0,0,$01,$10,0,0,0,0,0,0)
+
+ds_load lda ICAX2Z
+        and #$C0
+        sta FLAG
+        jsr farcall
+        dta b(BK_LD),a(LD_CIOLOAD)
+        ldy #1
+        rts
+ds_format jsr farcall
+        dta b(BK_LIB),a(LIB_CIOFORMAT)
+        ldy #1
+        rts
 
 * d_burst: GET or PUT CHARACTERS (A = 0 read, 1 write): all but the last
 * byte in one kernel call, straight to or from the caller's buffer, which
@@ -1102,6 +1119,13 @@ db_a    sta addpos
 db_ret  clc
         rts
 db_cmd  dta b(7,11)            ; GET, PUT CHARACTERS
+
+* CIO NOTE and POINT use sector and byte positions on DOS 2 and MyDOS.
+* The byte-oriented FSEEK and FTELL leave d_note clear.
+ds_dos2 jsr k_romoff
+        lda #$80
+        sta d_note
+        jmp k_romon
 
 * d_fid: file_id from the IOCB (X)
 d_fid   lda IOCB0+ICAX6,x

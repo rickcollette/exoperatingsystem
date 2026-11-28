@@ -885,6 +885,10 @@ def t_dir6():
     want = ['[  A       TXT 001]', '[  AB      DAT 012]', '[  GO      TXT 001]',
             '[  AUTOEXECBAT 001]', '[  SDXPROBECOM 001]', '[ :SUB         001]',
             '<  A       TXT 001>', '<  AB      DAT 012>', '<  AUTOEXECBAT 001>']
+    if EOSFS:
+        want = ['[  A.TXT  001]', '[  AB.DAT  012]', '[  GO.TXT  001]',
+                '[  autoexec.bat  001]', '[  SDXPROBE.COM  001]',
+                '<  A.TXT  001>', '<  AB.DAT  012>']
     got = our_lines('dir6', files, ['BASIC /I <<D1:GO.TXT'], geo=(720, 256))
     if got is None:
         return False, 'no result from EOS'
@@ -893,6 +897,193 @@ def t_dir6():
     if miss or len(free) != 2:
         return False, 'missing %r, free lines %r' % (miss, free)
     return True, '%d lines' % len(got)
+
+
+def t_cio_compat():
+    """SDX CIO D: current drive, PATH search, directory options, and XIOs."""
+    prog = ['10 DIM A$(40)',
+            '20 OPEN #1,4,0,"D:WHO.TXT":INPUT #1,A$:CLOSE #1:PRINT "CURRENT ";A$',
+            '30 OPEN #1,36,0,"D:LOOK.TXT":INPUT #1,A$:CLOSE #1:PRINT "PATH ";A$',
+            '40 PRINT "DONE":DOS', 'RUN']
+    got = our_lines('cio-current-path',
+                    {'GO.TXT': emu.atascii(prog), 'SUB/LOOK.TXT': emu.atascii(['found'])},
+                    ['SET PATH=CAR:;D1:/SUB/', 'D2:', 'BASIC /I <<D1:GO.TXT'],
+                    d2={'WHO.TXT': emu.atascii(['drive two'])})
+    if got is None or got[-4:] != ['CURRENT drive two', 'PATH found', 'DONE', '[D2:/]']:
+        return False, 'current drive/PATH: %r' % got
+
+    prog = ['10 DIM A$(80):TRAP 90',
+            '20 OPEN #1,6,128,"D1:V.TXT"',
+            '30 INPUT #1,A$:PRINT "<";A$;">"',
+            '40 INPUT #1,A$:PRINT "<";A$;">":CLOSE #1',
+            '50 OPEN #1,70,2,"D1:*.TXT"',
+            '60 INPUT #1,A$:PRINT "<";A$;">":CLOSE #1:DOS',
+            '90 PRINT "ERR";PEEK(195):DOS', 'RUN']
+    got = our_lines('cio-dir-options',
+                    {'GO.TXT': emu.atascii(prog), 'H.TXT': b'h\x9b', 'V.TXT': b'v\x9b'},
+                    ['ATR +H H.TXT', 'BASIC /I <<D1:GO.TXT'])
+    if got is None or not any('Volume:' in s for s in got) or \
+            not any('H.TXT' in s for s in got) or any(s.startswith('ERR') for s in got):
+        return False, 'directory formatting/scan: %r' % got
+
+    prog = ['10 TRAP 90',
+            '20 XIO 49,#1,1,2,"D1:*.TXT"',
+            '30 XIO 32,#1,0,128,"D1:OLD,NEW"',
+            '40 XIO 40,#1,4,0,"D1:HELLO.COM":PRINT "BACK":DOS',
+            '90 PRINT "ERR";PEEK(195):DOS', 'RUN']
+    got = our_lines('cio-xio-compat',
+                    {'GO.TXT': emu.atascii(prog), 'H.TXT': b'h\x9b', 'V.TXT': b'v\x9b',
+                     'OLD/FILE.TXT': b'data', 'HELLO.COM': ours('HELLO.COM')},
+                    ['ATR +H H.TXT', 'BASIC /I <<D1:GO.TXT'])
+    tree, errors, _ = disk_tree(OUT / 'cio-xio-compat.atr')
+    ok = (got is not None and 'HI' in got and 'BACK' in got and
+          tree.get('/H.TXT', (0,))[0] == 3 and tree.get('/V.TXT', (0,))[0] == 0 and
+          '/NEW/FILE.TXT' in tree and '/OLD/FILE.TXT' not in tree and not errors)
+    return ok, 'XIO 49/32/40: %r; disk errors %r' % (got, errors)
+
+
+def t_cio_case_paths():
+    """Exact names win; ambiguous case folds fail; legacy CIO separators work."""
+    prog = ['10 DIM A$(40):TRAP 90',
+            '20 OPEN #1,4,0,"D1:Foo.TXT":INPUT #1,A$:PRINT "EXACT ";A$:CLOSE #1',
+            '30 OPEN #1,4,0,"D1:SUB>FILE.TXT":INPUT #1,A$:PRINT "GT ";A$:CLOSE #1',
+            '40 OPEN #1,4,0,"D1:SUB\\FILE.TXT":INPUT #1,A$:PRINT "BS ";A$:CLOSE #1',
+            '50 OPEN #1,4,0,"D1:FOO.TXT":PRINT "BAD":DOS',
+            '90 PRINT "ERR";PEEK(195):DOS', 'RUN']
+    files = {'GO.TXT': emu.atascii(prog), 'Foo.TXT': emu.atascii(['one']),
+             'fOO.TXT': emu.atascii(['two']),
+             'Sub/File.Txt': emu.atascii(['nested'])}
+    got = our_lines('cio-case-paths', files, ['BASIC /I <<D1:GO.TXT'])
+    want = ['EXACT one', 'GT nested', 'BS nested', 'ERR165']
+    return got is not None and got[-4:] == want, repr(got)
+
+
+def t_fopen_alias():
+    """Relocatable SDX FOPEN keeps literal EOSFS names and accepts > paths."""
+    got = our_lines('fopen-alias',
+                    {'ALIAS.COM': ours('ALIAS.COM'),
+                     'Regular.Txt': b'L', 'Literal>File.Txt': b'X',
+                     'Sub/File.Txt': b'N'},
+                    ['alias'])
+    return got is not None and 'LXN' in got, repr(got)
+
+
+def t_xio254_menu():
+    """CIO XIO 254 enters the EOS formatter without writing the disk."""
+    prog = ['10 XIO 254,#1,0,0,"D1:"', 'RUN']
+    atr = disk('xio254-menu',
+               {'AUTOEXEC.BAT': emu.atascii(['CLS', 'BASIC /I <<D1:GO.TXT']),
+                'GO.TXT': emu.atascii(prog)})
+    m = dump_at('xio254-menu', label('u_getkey', 'lib'), disks=[atr], timeout=20)
+    got = screen(m) if m is not None else []
+    return 'EOS Formatter' in got and 'ESC Exit' in got, repr(got[:15])
+
+
+def t_basic_after_reset():
+    """Entering BASIC from a warm EOS prompt starts a fresh interpreter."""
+    name = 'basic-after-reset'
+    atr = disk(name, {
+        'basicgo.bat': emu.atascii(['BASIC /I <<D1:go.txt']),
+        'go.txt': emu.atascii(['PRINT "BASIC OK"', 'DOS']),
+    }, geo=(720, 128))
+    with Dumper(name, label('k_prompt'), disks=[atr], timeout=20) as d:
+        if d.first is None:
+            return False, 'no initial EOS prompt'
+        memlo = word(d.first, 0x02E7)
+        if d.step(lambda wid: emu.keys(wid, 'F5')) is None:
+            return False, 'first warm reset failed'
+        m = d.step(lambda wid: emu.type_keys(wid, '-basicgo'))
+        if m is None or 'BASIC OK' not in screen(m):
+            return False, 'BASIC did not run the script and return to EOS'
+        m = d.step(lambda wid: emu.keys(wid, 'F5'))
+    return m is not None and word(m, 0x02E7) == memlo, 'BASIC and both warm resets'
+
+
+def t_banked_relocation():
+    """Relocate a word inside a banked block, run it, and release the bank."""
+    import struct
+
+    # LDA $1007 / STA $3101 / RTS / $A5.
+    code = bytes.fromhex('AD 07 10 8D 01 31 60 A5')
+    program = struct.pack('<HBBHH', 0xFFFE, 0, 4, 0x1000, len(code)) + code
+    program += struct.pack('<HBHB', 0xFFFD, 0, 1, 1)  # block 0, fixup at offset 1
+    for memsize in ('128K', '320K'):
+        name = 'banked-relocation-' + memsize.lower()
+        files = {'bankprobe.com': program,
+                 'AUTOEXEC.BAT': emu.atascii(['bankprobe', 'echo returned'])}
+        atr = disk(name, files, geo=(720, 256))
+        with Dumper(name, label('k_prompt'), disks=[atr], memsize=memsize) as d:
+            m = d.first
+        if m is None or m[0x3101] != 0xA5 or 'returned' not in screen(m):
+            return False, '%s banked execution failed' % memsize
+        memlo = label('k_memlo') + (256 if memsize == '128K' else 0)
+        if word(m, 0x02E7) != memlo or m[label('comtab') + 0x1d] != (4 if memsize == '128K' else 3):
+            return False, '%s unload leaked memory' % memsize
+    return True, '128K and 320K'
+
+
+def t_cp_buffers():
+    """Copy binary data through every runtime buffer size and fallback."""
+    import struct
+
+    payload = bytes(range(256)) * 160 + b'\xff'
+    for pages, sector_size in ((0, 512), (70, 512), (22, 256),
+                               (9, 256), (5, 128)):
+        name = f'cp-buffer-{sector_size}-{pages}'
+        commands = ['error on']
+        files = {'INPUT.DAT': payload}
+        if pages:
+            # Set MEMTOP to MEMLO plus the cap, then return. The CP image
+            # uses just under 1 KiB of this headroom.
+            code = bytes.fromhex('18 AD E7 02 8D E5 02 AD E8 02 69')
+            code += bytes([pages]) + bytes.fromhex('8D E6 02 60')
+            files['memcap.com'] = struct.pack('<HHH', 0xFFFF, 0x3000, 0x3000 + len(code) - 1) + code
+            commands.append('memcap')
+        commands.extend(['cp INPUT.DAT OUTPUT.DAT', 'echo copied'])
+        got = our_lines(name, files, commands, geo=(720, sector_size))
+        if got is None or 'copied' not in got:
+            return False, f'{sector_size}-byte sectors, cap {pages} pages: {got!r}'
+        tree, errors, _ = disk_tree(OUT / (name + '.atr'))
+        if errors or tree.get('/OUTPUT.DAT', (0, None))[1] != payload:
+            return False, f'{sector_size}-byte sectors, cap {pages} pages: {errors!r}'
+        prompt = (OUT / (name + '.bin')).read_bytes()
+        if word(prompt, 0x02E7) != label('k_memlo') + 256:
+            return False, f'{sector_size}-byte sectors, cap {pages} pages: MEMLO changed'
+    return True, '32, 16, 4 and 1 KiB plus 256-byte paths copied byte for byte and released memory'
+
+
+def t_recent_lookup():
+    """Nearby exact opens use the hint, while distant and missing names still work."""
+    files = {f'MANY/F{i:03d}.TXT': emu.atascii([f'entry-{i:03d}'])
+             for i in range(300)}
+    commands = [f'TYPE MANY/F{i:03d}.TXT' for i in (299, 298, 1, 297)]
+    commands += ['TYPE MANY/MISSING.TXT', 'TYPE MANY/F296.TXT']
+    expected = [f'entry-{i:03d}' for i in (299, 298, 1, 297, 296)]
+    for sector_size, memsize in ((128, '64K'), (256, '64K'),
+                                (512, '64K'), (256, '320K')):
+        name = f'recent-lookup-{sector_size}-{memsize}'
+        got = our_lines(name, files, commands, geo=(2880, sector_size), memsize=memsize)
+        entries = [line for line in got or [] if line.startswith('entry-')]
+        if entries != expected or not any('170' in line for line in got or []):
+            return False, f'{sector_size}-byte sectors, {memsize}: {got!r}'
+    return True, 'nearby, distant and missing names on 128/256/512-byte media and 320K'
+
+
+def t_bw_raw_directory():
+    """A maximum-length BW-DOS raw open must leave the L2 selector intact."""
+    name = 'bw-raw-directory'
+    folder = 'a' * 31 + '/' + 'b' * 31
+    files = {'bwraw.com': ours('BWRAW.COM'), folder + '/fixture': b'x',
+             'AUTOEXEC.BAT': emu.atascii(['bwraw'])}
+    atr = disk(name, files, geo=(720, 256))
+    with Dumper(name, label('k_prompt'), disks=[atr], memsize='320K') as d:
+        m = d.first
+    if m is None or m[0x3100] != 1 or word(m, 0x0A) != 0x0A3A:
+        return False, 'BW-DOS raw directory did not open and return to EOS'
+    l2 = m[label('l2_pb')]
+    if not l2 or l2 != m[label('dk_hpb')]:
+        return False, 'raw open changed the L2 bank selector'
+    return True, '64-byte raw directory path, L2 selector $%02X' % l2
 
 
 def t_siodrv():
@@ -1051,19 +1242,60 @@ def t_runext():
     return True, '%d lines' % len(got)
 
 
-def t_history_default():
-    """Four Up presses reach the oldest entry in the default history."""
-    atr = disk('history-default', {}, geo=(720, 256))
-    with Dumper('history-default', label('k_prompt'), disks=[atr], timeout=30) as d:
+def t_history_default(memsize='64K'):
+    """Four Up presses reach the oldest entry, including across an L2 reset."""
+    name = 'history-default-' + memsize.lower()
+    atr = disk(name, {}, geo=(720, 256))
+    banked = memsize == '320K'
+    memlo = label('k_memlo') + (0 if banked else 256)
+    with Dumper(name, label('k_prompt'), disks=[atr], memsize=memsize, timeout=30) as d:
         if d.first is None:
             return False, 'no initial prompt'
+        if word(d.first, 0x02E7) != memlo:
+            return False, 'initial MEMLO $%04X, expected $%04X' % (word(d.first, 0x02E7), memlo)
         for n in range(1, 5):
             if d.step(lambda wid, n=n: emu.type_keys(wid, 'echo history-%d' % n)) is None:
                 return False, 'command %d did not return' % n
+        if banked:
+            reset = d.step(lambda wid: emu.keys(wid, 'F5'))
+            if reset is None or word(reset, 0x02E7) != memlo:
+                return False, 'warm reset did not preserve MEMLO'
         m = d.step(lambda wid: emu.keys(wid, 'Up', 'Up', 'Up', 'Up', 'Return'))
     lines = [x for x in screen(m) if x] if m else []
     count = lines.count('history-1')
-    return count == 2, '%d oldest-entry outputs: %r' % (count, lines[-8:])
+    # RESET clears the screen. The recalled command must still run.
+    return count == (1 if banked else 2), '%d oldest-entry outputs: %r' % (count, lines[-8:])
+
+
+def t_resident_config_memory():
+    """Stock RUNEXT uses ROM and explicit DOSKEY keeps the existing history."""
+    name = 'resident-config-memory'
+    rules = emu.atascii(['abc,ECHO,custom %'])
+    atr = disk(name, {'rules.cfg': rules}, geo=(720, 256))
+    with Dumper(name, label('k_prompt'), disks=[atr], timeout=30) as d:
+        m = d.first
+        if m is None:
+            return False, 'no initial prompt'
+        start = word(m, 0x02E7)
+        for command in ('runext.sys', 'runext.sys CAR:runext.cfg', 'runext'):
+            m = d.step(lambda wid: emu.type_keys(wid, command))
+            if m is None or word(m, 0x02E7) != start:
+                return False, '%s changed MEMLO or failed to return' % command
+        if 'txt:doc:man,CAR:less.com' not in screen(m):
+            return False, 'stock associations did not list'
+        history = word(m, label('dk_h'))
+        stub = 5               # relocated LDA #driver / JMP _EOSDRV
+        after_doskey = start + stub + 129
+        m = d.step(lambda wid: emu.type_keys(wid, 'doskey.sys'))
+        if m is None or word(m, 0x02E7) != after_doskey or word(m, label('dk_h')) != history:
+            return False, 'DOSKEY did not reuse history'
+        m = d.step(lambda wid: emu.type_keys(wid, 'runext.sys rules.cfg'))
+        if m is None or word(m, 0x02E7) != after_doskey + stub + len(rules) + 1:
+            return False, 'RUNEXT did not retain the custom file'
+        m = d.step(lambda wid: emu.type_keys(wid, 'test.abc'))
+        if m is None or 'custom test.abc' not in screen(m):
+            return False, 'custom association did not run'
+    return True, 'stock RUNEXT +0 bytes, DOSKEY history reused, custom file in RAM'
 
 
 def t_doskey():
@@ -1119,14 +1351,14 @@ def t_builddir():
 
 def t_hssio():
     """E2: SIOSET 1 US on Altirra's US Doubler (real timing): the drive's
-    index from '?', then TYPE, a COPY (writes) and jblock_io reads at that
+    index from '?', then TYPE, a file copy and jblock_io reads at that
     rate give the disk's data."""
     old = {k: os.environ.get(k) for k in ('EOS_DISKEMU', 'EOS_REAL')}
     os.environ['EOS_DISKEMU'] = 'usdoubler'
     os.environ['EOS_REAL'] = '1'
     try:
         got = our_lines('hssio', {'A.TXT': TEXT, 'BIO.COM': ours('BIO.COM')},
-                        ['SIOSET 1 US', 'TYPE A.TXT', 'COPY A.TXT B.TXT', 'BIO'],
+                        ['SIOSET 1 US', 'TYPE A.TXT', 'CP A.TXT B.TXT', 'BIO'],
                         geo=(720, 128), timeout=300)
     finally:
         for k, v in old.items():
@@ -1707,6 +1939,114 @@ def t_dos2seek():
     return True, '%d lines' % len(data)
 
 
+def t_native_foreign(kind):
+    """Resident DSK: read, write, rename and wildcard listing on a foreign disk."""
+    import dos2
+
+    source = OUT / ('native-%s-src.atr' % kind)
+    folder = 'SUB/' if kind == 'mydos' else ''
+    old = folder + 'OLD.TXT'
+    old_bytes = emu.atascii(['OLD DATA'])
+    new_bytes = emu.atascii(['NEW DATA'])
+    if kind == 'sdfs':
+        sdfs.build(str(source), 720, 128, {old: old_bytes}, eosfs=False)
+    else:
+        dos2.build(str(source), 1440 if kind == 'mydos' else 720,
+                   256 if kind == 'mydos' else 128, {old: old_bytes})
+    prefix = 'D2:' + folder
+    got = our_lines('native-' + kind, {'source.txt': new_bytes,
+                                      'FDT.COM': ours('FDT.COM')},
+                    ['TYPE ' + prefix + 'OLD.TXT',
+                     'cp source.txt ' + prefix + 'NEW.TXT',
+                     'RENAME ' + prefix + 'NEW.TXT REN.TXT',
+                     'RENAME ' + prefix + 'REN.TXT *.BAK',
+                     'TYPE ' + prefix + 'REN.BAK',
+                     'FDT $81 LIST.TXT ' + prefix + '*.*',
+                     'TYPE LIST.TXT'], d2=source)
+    if got is None or got[:2] != ['OLD DATA', 'NEW DATA'] or not any(
+            'OLD     TXT' in line for line in got) or not any(
+            'REN     BAK' in line for line in got):
+        return False, 'read/write/rename/list output %r' % got
+    output = OUT / ('native-%s-d2.atr' % kind)
+    if kind == 'sdfs':
+        disk = sdfs.Volume(str(output))
+        tree = dict(disk.check())
+        errors = disk.errors
+        data = tree.get('/' + folder + 'REN.BAK', {}).get('data')
+        old_data = tree.get('/' + old, {}).get('data')
+        names = set(tree)
+        unwanted = '/' + folder + 'NEW.TXT'
+    else:
+        disk = dos2.Dos2(output)
+        errors = disk.check()
+        tree = {path: b''.join(chunk for _, chunk, _ in disk.chain(entry))
+                for path, _, entry in disk.walk() if path.endswith(('.TXT', '.BAK'))}
+        data = tree.get(folder + 'REN.BAK')
+        old_data = tree.get(old)
+        names = set(tree)
+        unwanted = folder + 'NEW.TXT'
+    if errors or data != new_bytes or old_data != old_bytes or unwanted in names:
+        return False, 'disk errors %r, names %r, new data %r' % (errors, names, data)
+    return True, 'read/write/rename/list and disk consistency'
+
+
+def t_native_foreign_dirs(kind):
+    """SDFS/MyDOS directory create, nested file mutation and removal."""
+    import dos2
+
+    source = OUT / ('native-%s-dirs-src.atr' % kind)
+    if kind == 'sdfs':
+        sdfs.build(str(source), 720, 128, {}, eosfs=False)
+    else:
+        dos2.build(str(source), 1440, 256, {})
+    got = our_lines('native-' + kind + '-dirs', {'source.txt': emu.atascii(['nested'])},
+                    ['mkdir D2:SUB', 'cp source.txt D2:SUB/ONE.TXT',
+                     'TYPE D2:SUB/ONE.TXT', 'RENAME D2:SUB/ONE.TXT TWO.TXT',
+                     'ERASE D2:SUB/TWO.TXT', 'rmdir D2:SUB'], d2=source)
+    output = OUT / ('native-%s-dirs-d2.atr' % kind)
+    if kind == 'sdfs':
+        volume = sdfs.Volume(str(output))
+        entries = volume.check()
+        errors = volume.errors
+    else:
+        volume = dos2.Dos2(output)
+        entries = list(volume.walk())
+        errors = volume.check()
+    if got != ['nested'] or errors or entries:
+        return False, 'output %r, errors %r, remaining %r' % (got, errors, entries)
+    return True, 'nested create/rename/delete/remove and disk consistency'
+
+
+def t_native_foreign_append(kind):
+    """Existing foreign files truncate on write and grow on append."""
+    import dos2
+
+    source = OUT / ('native-%s-append-src.atr' % kind)
+    if kind == 'sdfs':
+        sdfs.build(str(source), 720, 128, {}, eosfs=False)
+    else:
+        dos2.build(str(source), 1440 if kind == 'mydos' else 720,
+                   256 if kind == 'mydos' else 128, {})
+    got = our_lines('native-' + kind + '-append',
+                    {'one.txt': emu.atascii(['one']),
+                     'two.txt': emu.atascii(['two'])},
+                    ['cp one.txt D2:DATA.TXT', 'cp two.txt D2:DATA.TXT',
+                     'echo three >>D2:DATA.TXT', 'TYPE D2:DATA.TXT'], d2=source)
+    output = OUT / ('native-%s-append-d2.atr' % kind)
+    if kind == 'sdfs':
+        volume = sdfs.Volume(str(output))
+        data = dict(volume.check()).get('/DATA.TXT', {}).get('data')
+        errors = volume.errors
+    else:
+        volume = dos2.Dos2(output)
+        errors = volume.check()
+        data = next((b''.join(chunk for _, chunk, _ in volume.chain(entry))
+                     for path, _, entry in volume.walk() if path == 'DATA.TXT'), None)
+    if got != ['two', 'three'] or errors or data != emu.atascii(['two', 'three']):
+        return False, 'output %r, errors %r, data %r' % (got, errors, data)
+    return True, 'truncate/append and disk consistency'
+
+
 WIKI_ED = (Path.home() / 'AtariProjects/Info_Gathering/wiki/content/Companies/Atari/'
            'Atari_Personal_Financial_Management_System/attachments/'
            'Personal_Finance_Management_System_CX8114_MD-DOS_2.5.atr')
@@ -2026,7 +2366,59 @@ XB_TESTS = {k: (lambda k=k, a=a: t_xb(k, *a[:3], **(a[3] if len(a) > 3 else {}))
             for k, a in XB_TESTS.items()}
 
 
+def t_fcb_aux():
+    files = {f'S{slot}{suffix}': b'x' for slot in range(8) for suffix in 'ABC'}
+    files['fcbaux.com'] = ours('FCBAUX.COM')
+    atr = OUT / 'fcb-aux.atr'
+    sdfs.build(str(atr), 720, 128, files, eosfs=True)
+    # The startup batch itself would occupy one of the eight DSK: slots.
+    with Dumper('fcb-aux', label('k_prompt'), disks=[atr]) as d:
+        if d.first is None:
+            return False, 'no initial prompt'
+        m = d.step(lambda wid: emu.type_line(wid, 'fcbaux'))
+        if m is None or '8 FCB slots checked' not in screen(m):
+            return False, f'FCB probe failed: {screen(m) if m else "no prompt"}'
+        m = d.step(lambda wid: emu.type_line(wid, 'cat out0 out2 out4 out6'))
+    got = [line for line in screen(m) if line and line != '[D1:/]'] if m else []
+    return got[-4:] == ['0', '2', '4', '6'], repr(got[-5:])
+
+
+def t_bitmap_bounds():
+    """Allocate through the last valid bit for exact and saturated bounds."""
+    results = []
+    for sectors, size, last in ((2047, 256, 2047), (65535, 512, 65534)):
+        name = f'bitmap-bound-{size}'
+        atr = OUT / f'{name}.atr'
+        batch = emu.atascii(['echo edge >edge.txt', 'echo wrap >wrap.txt', 'echo done'])
+        sdfs.build(str(atr), sectors, size, {'autoexec.bat': batch}, eosfs=True)
+        with atr.open('r+b') as f:
+            f.seek(16 + 18)  # next-free hint in sector 1
+            f.write((last - 1).to_bytes(2, 'little'))
+        with Dumper(name, label('k_prompt'), disks=[atr]) as d:
+            if d.first is None or 'done' not in screen(d.first):
+                return False, f'{size}-byte disk did not finish the batch'
+        volume = sdfs.Volume(str(atr))
+        entries = dict(volume.check())
+        edge = entries.get('/edge.txt', {})
+        wrap = entries.get('/wrap.txt', {})
+        if volume.errors or edge.get('map') != last - 1 or volume.owner.get(last) != '/edge.txt':
+            return False, f'{size}-byte disk edge allocation: {edge}, {volume.errors[:4]}'
+        if wrap.get('data') != emu.atascii(['wrap']) or not 0 < wrap.get('map', 0) < last - 1:
+            return False, f'{size}-byte disk wrap allocation: {wrap}'
+        results.append(f'{size}-byte sectors: last={last}, wrapped to {wrap["map"]}')
+    return True, '; '.join(results)
+
+
 TESTS = {
+    'native-sdfs': lambda: t_native_foreign('sdfs'),
+    'native-dos2': lambda: t_native_foreign('dos2'),
+    'native-mydos': lambda: t_native_foreign('mydos'),
+    'native-sdfs-dirs': lambda: t_native_foreign_dirs('sdfs'),
+    'native-mydos-dirs': lambda: t_native_foreign_dirs('mydos'),
+    'native-sdfs-append': lambda: t_native_foreign_append('sdfs'),
+    'native-dos2-append': lambda: t_native_foreign_append('dos2'),
+    'native-mydos-append': lambda: t_native_foreign_append('mydos'),
+    'dos2seek': t_dos2seek,
     'boot-64K': lambda: t_boot('64K'),
     'boot-ideplus': lambda: t_boot_ideplus(),
     'boot-ideplus-reset': lambda: t_boot_ideplus(reset=True),
@@ -2047,6 +2439,8 @@ TESTS = {
     'ciob2': lambda: oracle('ciob2', {'CIOB2.COM': ours('CIOB2.COM'), 'B.COM': MSGSTORE.read_bytes()}, ['CIOB2'], geo=(720, 256)),
     'ciob': lambda: oracle('ciob', {'CIOB.COM': ours('CIOB.COM'), 'ABC.TXT': b'ABCDEFGHIJKLMNOPQRST'}, ['CIOB']),
     'fsw': t_fsw_native,
+    'fcb-aux': t_fcb_aux,
+    'bitmap-bounds': t_bitmap_bounds,
     'symlink': lambda: oracle('symlink', SYM_FILES, SYM_CMDS, disk=True),
     'curdrv': lambda: oracle('curdrv', {'HELLO.TXT': TEXT}, CUR_CMDS, d2=CUR_D2),
     'conio': lambda: multi('conio', {'CONIO.COM': ours('CONIO.COM'), 'LINES.TXT': emu.atascii(
@@ -2087,6 +2481,10 @@ TESTS = {
                              disk=True, geo=(1440, 128)),
     'dir-native': t_dir_native,
     'dir6': t_dir6,
+    'cio-compat': t_cio_compat,
+    'cio-case-paths': t_cio_case_paths,
+    'fopen-alias': t_fopen_alias,
+    'xio254-menu': t_xio254_menu,
     'siodrv': t_siodrv,
     'uexpand': t_uexpand,
     'envsys': t_envsys,
@@ -2111,6 +2509,13 @@ TESTS = {
     'indussio': t_indussio,
     'builddir': t_builddir,
     'history-default': t_history_default,
+    'history-l2': lambda: t_history_default('320K'),
+    'resident-config-memory': t_resident_config_memory,
+    'banked-relocation': t_banked_relocation,
+    'basic-after-reset': t_basic_after_reset,
+    'cp-buffers': t_cp_buffers,
+    'recent-lookup': t_recent_lookup,
+    'bw-raw-directory': t_bw_raw_directory,
     'mem-bytes': t_mem_bytes,
     'doskey': t_doskey,
     'runext': t_runext,
@@ -2270,19 +2675,26 @@ EOSFS_SKIP = {'fdir-sd': 'FDT lists the free sectors (no map sectors on EOSFS)',
 # SDX/SDFS ABI regression archive; many intentionally inspect 23-byte 8.3
 # records or compare SDFS allocation byte-for-byte and are not EOSFS tests.
 EOSFS_ACTIVE = [
+    'native-sdfs', 'native-dos2', 'native-mydos',
+    'native-sdfs-dirs', 'native-mydos-dirs', 'dos2seek',
+    'native-sdfs-append', 'native-dos2-append', 'native-mydos-append',
     'boot-64K', 'boot-ideplus', 'boot-ideplus-reset',
     'man-u1mb', 'man-ideplus', 'man-apt', 'boot-128K', 'boot-320K', 'reset',
-    'type', 'printf', 'milestone', 'ciod', 'ciob2', 'ciob',
-    'fsw', 'fsw-dd', 'fsw-512', 'fsw-hd', 'pipe-cleanup', 'builddir',
+    'type', 'printf', 'milestone', 'ciod', 'ciob2', 'ciob', 'dir6', 'bw-raw-directory',
+    'fsw', 'fsw-dd', 'fsw-512', 'fsw-hd', 'fcb-aux', 'cio-compat', 'cio-case-paths',
+    'fopen-alias', 'xio254-menu',
+    'bitmap-bounds',
+    'pipe-cleanup', 'builddir',
     'argv', 'argv-long', 'argv-line-max', 'xcomli-max', 'pipe-long',
     'conditionals', 'shell-vars', 'legacy-long', 'redir-posix',
     'spaced-names', 'dir-native', 'builtin-argv', 'sparse-gap', 'core-unix', 'tar-native',
-    'prompt', 'history-default', 'mem-bytes',
+    'prompt', 'history-default', 'history-l2', 'resident-config-memory', 'mem-bytes',
     'toolkit-disk',
     'vim-interactive',
     'fsinfo-native', 'fsinfo-foreign', 'fscheck-foreign', 'fsimport-foreign',
     'fsexport-foreign', 'fscreate-foreign', 'pth', 'ramdisk-320K',
-    'use-banked-128K',
+    'use-banked-128K', 'basic-after-reset', 'banked-relocation', 'cp-buffers',
+    'recent-lookup',
 ]
 
 

@@ -46,17 +46,21 @@ xgw_f   lda fs_rel
         beq xgw_room
         inc fs_rel
         ldy fs_drv
+        lda dv_geom,y
+        tay
         lda fs_rel
-        cmp dv_ments,y
+        cmp extent_slots,y
         bcc xgw_f
 xgw_full lda #E_DIRFULL
         sec
         rts
-xgw_room lda fs_rel            ; terminator's destination must still fit
+xgw_room ldy fs_drv            ; terminator's destination must still fit
+        lda dv_geom,y
+        tay
+        lda fs_rel
         clc
         adc fs_n
-        ldy fs_drv
-        cmp dv_ments,y
+        cmp extent_slots,y
         bcs xgw_full
 * Move the terminator and all extents after the gap from the end backward.
 xgw_mv  lda fs_rel

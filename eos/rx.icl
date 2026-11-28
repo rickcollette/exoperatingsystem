@@ -1,6 +1,6 @@
-* RUNEXT.SYS (included in lib2.asm): file associations. rx_load reads the
-* configuration (the parameter, else CAR:RUNEXT.CFG) to the memory at
-* MEMLO, which stays raised; rx_find: a typed NAME.EXT with an association
+* RUNEXT.SYS (included in lib2.asm): file associations. rx_load selects the
+* stock ROM table or reads a custom configuration at MEMLO. rx_find: a typed
+* NAME.EXT with an association
 * becomes PROGRAM [PARMS] (% the name, else the name at the end) and the
 * rest of the line; rx_show lists the configuration (the RUNEXT command).
 * A line: [!^]EXT[:EXT...],PROGRAM[,PARMS]; ; or * a comment; ! SHIFT and
@@ -17,17 +17,36 @@ rx_pc   equ LBUFF+$74
 
 rx_load jsr farcall
         dta b(BK_LIB),a(L_GETPAR)
-        bne xl2
-        ldx #0                 ; none: CAR:RUNEXT.CFG
-xl1     lda rx_def,x
-        sta COMTAB+CT_COMFNAM,x
-        inx
-        cmp #EOL
-        bne xl1
-xl2     lda #<(COMTAB+CT_COMFNAM)
+        beq xl_rom
+        lda #<(COMTAB+CT_COMFNAM)
         sta FILE_P
         lda #>(COMTAB+CT_COMFNAM)
         sta FILE_P+1
+        jsr farcall
+        dta b(BK_LIB),a(L_GEFINA2)
+        bcs xl_disk
+        lda device
+        cmp #$21               ; CAR1:
+        bne xl_disk
+        lda path
+        beq xl_name
+        cmp #'/'
+        bne xl_disk
+        lda path+1
+        bne xl_disk
+xl_name ldx #0
+xl_cmp  lda name,x
+        cmp rx_stock,x
+        bne xl_disk
+        inx
+        cmp #0
+        bne xl_cmp
+xl_rom  lda #<rx_rom
+        sta rx_buf
+        lda #>rx_rom
+        sta rx_buf+1
+        bne xl_enable
+xl_disk
         lda #4
         sta mode
         lda #0
@@ -35,10 +54,8 @@ xl2     lda #<(COMTAB+CT_COMFNAM)
         jsr farcall
         dta b(BK_LIB),a(L_FOPEN)
         lda MEMLO
-        sta rx_buf
         sta addpos
         lda MEMLO+1
-        sta rx_buf+1
         sta addpos+1
         lda #<RX_MAX
         sta bytbuf
@@ -50,6 +67,10 @@ xl2     lda #<(COMTAB+CT_COMFNAM)
         dta b(BK_LIB),a(L_FREAD)
         jsr farcall
         dta b(BK_LIB),a(L_FCLOSE)
+        lda MEMLO
+        sta rx_buf
+        lda MEMLO+1
+        sta rx_buf+1
         lda rx_buf             ; its end: a 0, MEMLO past it
         clc
         adc bytbuf
@@ -67,10 +88,12 @@ xl2     lda #<(COMTAB+CT_COMFNAM)
         lda rx_p+1
         adc #0
         sta MEMLO+1
-        lda #$80
+xl_enable lda #$80
         sta rx_on
         rts
-rx_def  dta c'CAR:runext.cfg',b(EOL)
+rx_stock dta c'runext.cfg',b(0)
+rx_rom  ins 'carfiles/RUNEXT.CFG'
+        dta b(0)
 
 * rx_show: the configuration as it is in memory
 rx_show bit rx_on

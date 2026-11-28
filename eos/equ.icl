@@ -36,6 +36,7 @@ PIPEBUF equ CMDNAME+32         ; pipes (cp.asm): commands still to run (128)
 P_N     equ CMDNAME+160        ; the command running, 1 up; 0 no pipe
 P_MORE  equ CMDNAME+161        ; not 0: another command follows it
 P_TMP   equ CMDNAME+162        ; $TEMP's value (32), through $C1C1
+P_TMP_SIZE equ 32              ; includes the EOL terminator
 COLDST  equ $244
 RUNAD   equ $2E0
 INITAD  equ $2E2
@@ -119,6 +120,9 @@ C_CLOSE equ $0C
 .ifdef U1MB
 BANKLATCH equ $D5E0
 CARTOFF equ $80
+.elseif .def IDEPLUS
+BANKLATCH equ $D1FE            ; IDE Plus SDX window, independent of PBI BIOS
+CARTOFF equ $81               ; SDX and external cartridge both disabled
 .elseif .def SIDE
 .if SIDE=2
 BANKLATCH equ $D5E1
@@ -157,10 +161,14 @@ BK_EOSX equ 7                  ; EOSFS extent, mount and write helpers (B9)
 BK_CAR  equ 8                  ; the CAR: device (C5)
 BK_CARD equ 9                  ; CAR:'s files, from this bank on
 CARDLEN equ $1FF0              ; bytes of them per bank (the tail follows)
+BK_SDFS equ 25                 ; native SDFS filesystem behind DSK:
+BK_DOS2 equ 26                 ; native Atari DOS 2 / MyDOS filesystem
 
 * every bank starts with a jump table at $A000 (3 bytes per entry) and ends
 * with the same tail (eos/tail.icl)
 CARTLO  equ $A000
+CP_GETLINE equ CARTLO+$12       ; bank 3, read a command line through CIO
+CP_FIND equ CARTLO+$15          ; bank 3, command/PATH search
 
 * library entries for the other banks (lib.asm jump table)
 L_GETPAR equ CARTLO+$00
@@ -188,6 +196,8 @@ L_RENDIR equ CARTLO+$3C        ; RENDIR
 L_GETNUM equ CARTLO+$3F        ; U_GETNUM: Z=1 none; A, X the value
 L_RENM   equ CARTLO+$42        ; RENAME: the status in A, N=1 an error
 L_DRVNAME equ CARTLO+$45       ; drive A's name to dv_nm (A: or Dn:)
+L_GECIO equ CARTLO+$4B         ; parse the D: CIO name in ICBALZ
+LIB_CIOFORMAT equ CARTLO+$4E  ; formatter menu for CIO XIO 254
 
 * loader entries (ld.asm jump table)
 LD_LOAD  equ CARTLO+$00        ; U_LOAD
@@ -198,6 +208,8 @@ LD_SADD  equ CARTLO+$0C        ; S_ADD
 LD_SNEXT equ CARTLO+$0F        ; S_NEXT
 LD_UNLOAD equ CARTLO+$12       ; U_UNLOAD
 LD_SCLEAR equ CARTLO+$15       ; S_CLEAR
+LD_OWNML equ CARTLO+$18        ; record the current level's managed MEMLO
+LD_CIOLOAD equ CARTLO+$1B      ; CIO XIO 40 binary loader
 L2_FDOPEN equ CARTLO+$00       ; bank 6 (lib2)
 L2_FDGETC equ CARTLO+$03
 L2_FDCLOSE equ CARTLO+$06
@@ -228,6 +240,9 @@ L2_CONDSPLIT equ CARTLO+$4E
 L2_CONDNEXT equ CARTLO+$51
 L2_SUBST equ CARTLO+$54
 L2_DKDEFAULT equ CARTLO+$57
+L2_DKREBASE equ CARTLO+$5A
+L2_CIOFIND equ CARTLO+$5D      ; CIO mode 36 PATH search adapter
+L2_HISTORY equ $4100           ; unused page between L2 metadata and sectors
 
 * ---- page 7 (fixed, SpartaDOS X 4.5) ------------------------------------
 jkernel  equ $0703
@@ -282,3 +297,11 @@ EOS_NAME_MAX equ 31
 EOS_NAME_SIZE equ 32
 EOS_DIRENT_SIZE equ 44
 BSLASH  equ $5C                ; backslash: MADS reads the character literal as an escape
+
+* Mounted geometry is the sector size high byte. Only code 0 (128) has a
+* nonzero low byte.
+        .macro sector_lo
+        lda #0
+        cmp dv_geom,:1
+        ror @
+        .endm

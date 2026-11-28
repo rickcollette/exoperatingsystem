@@ -85,7 +85,14 @@ lx4     jsr rd_map             ; zp_p = list sector fc_cm
         jcs lx_r
         lda #0
         sta xs_j
-lx5     jsr x_ent
+        lda zp_p
+        clc
+        adc #4
+        sta zp_t
+        lda zp_p+1
+        adc #0
+        sta zp_t+1
+lx5
         ldy #2                 ; its count; 0: the end of the extents
         lda (zp_t),y
         sta xs_c
@@ -114,9 +121,18 @@ lx5     jsr x_ent
         adc xs_c+1
         sta xs_b+1
         inc xs_j
-        lda xs_j
+        clc
+        lda zp_t
+        adc #4
+        sta zp_t
+        bcc lx_step
+        inc zp_t+1
+lx_step
         ldy fs_drv
-        cmp dv_ments,y
+        lda dv_geom,y
+        tay
+        lda xs_j
+        cmp extent_slots,y
         bcc lx5
         ldy #0                 ; the next list sector, if any
         lda (zp_p),y
@@ -276,8 +292,10 @@ x_last  jsr rd_map
         lda #$FF
         sta xs_lj
 xl1     ldy fs_drv
+        lda dv_geom,y
+        tay
         lda xs_j
-        cmp dv_ments,y
+        cmp extent_slots,y
         bcs xl2
         jsr x_ent
         ldy #2
@@ -332,10 +350,12 @@ x_add   lda xs_s               ; (x_last uses xs_s and xs_c)
         pla
         sta xs_s
         ldy fs_drv
+        lda dv_geom,y
+        tay
         ldx xs_lj
         inx
         txa
-        cmp dv_ments,y
+        cmp extent_slots,y
         jcc xa1
         lda xs_s               ; full: keep the extent, take a list sector
         pha

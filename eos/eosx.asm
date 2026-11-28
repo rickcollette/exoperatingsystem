@@ -1,6 +1,5 @@
-* EOS (Extendable Operating System): bank 7, EOSFS support routines that do
-* not fit in the primary FMS bank. Foreign filesystems are handled by
-* transient Toolkit programs and are never dispatched through this bank.
+* EOS (Extendable Operating System): bank 7, EOSFS support routines and
+* format selection for the resident SDFS, DOS 2 and MyDOS banks.
 
         icl 'equ.icl'
         icl 'kernel.icl'
@@ -14,6 +13,7 @@ zp_t    equ $47
 E_OK    equ 1
 E_NOTOPEN equ 133
 E_EOF   equ 136
+E_BADFMT equ 148
 E_NOFUNC equ 146
 E_RANGE equ 166
 E_NOTFOUND equ 170
@@ -51,10 +51,144 @@ FMS_ALLOC equ CARTLO+$18
         jmp hd_hook            ; $A02A the FMS's wr_buf: EOSFS's dirty flag
         jmp xd_drop            ; $A02D the FMS's mount: sector fs_sec dropped
         jmp x_gapwrite         ; $A030 write inside an EOSFS sparse gap
+        jmp fs_select          ; $A033 choose EOSFS or a foreign disk format
+        jmp fs_legacy          ; $A036 prepare 8.3 arguments for old FMS ABI
 
 x_nofunc lda #E_NOFUNC
         sec
 x_noop  rts
+
+* The FMS has already put the target drive in fs_drv. Probe the current
+* filesystem first; on a format miss ask the banked SDFS/DOS/MyDOS mount.
+* C=0 EOSFS or an ordinary device error; C=1 a foreign format.
+fs_select ldx fs_drv
+        lda dv_fs,x
+        cmp #3
+        beq fs_tryeos
+        cmp #$FF
+        beq fs_tryeos
+        jsr farcall
+        dta b(BK_SDFS),a(CARTLO+$21)
+        bcc fs_foreign
+        cmp #E_BADFMT
+        bne fs_foreign
+fs_tryeos jsr farcall
+        dta b(BK_FMS),a(CARTLO+$21)
+        bcc fs_native
+        cmp #E_BADFMT
+        bne fs_native
+        jsr farcall
+        dta b(BK_SDFS),a(CARTLO+$21)
+        bcc fs_foreign
+fs_native clc
+        rts
+fs_foreign sec
+        rts
+
+* The library leaves NUL-ended exact names. The foreign backends consume
+* 8+3 space-padded names, with '*' expanded to '?' through the field.
+* Convert only path operations; EOSFS keeps its native name and path ABI.
+fs_legacy ldy rt_y
+        cpy #9
+        bcc fl_ret
+        cpy #21
+        beq fl_ret
+        ldx #0
+fl_path lda path,x
+        beq fl_pad
+        cmp #EOL
+        beq fl_pad
+        cmp #'/'
+        bne fl_pc
+        lda #'>'
+fl_pc   cmp #'a'
+        bcc fl_ps
+        cmp #'z'+1
+        bcs fl_ps
+        and #$DF
+fl_ps   sta path,x
+        inx
+        cpx #127
+        bcc fl_path
+fl_pad  lda #<name
+        sta zp_t
+        sta zp_q
+        lda #>name
+        sta zp_t+1
+        sta zp_q+1
+        jsr fl_name
+        lda rt_y
+        cmp #11                ; rename has a second name
+        bne fl_ret
+        lda #<x_name
+        sta zp_t
+        sta zp_q
+        lda #>x_name
+        sta zp_t+1
+        sta zp_q+1
+        jsr fl_name
+fl_ret  rts
+
+fl_name ldx #10
+        lda #' '
+fl_p1   sta d_nm,x
+        dex
+        bpl fl_p1
+        ldx #0
+        ldy #0
+fl_n1   lda (zp_t),y
+        beq fl_copy
+        cmp #EOL
+        beq fl_copy
+        cmp #'.'
+        bne fl_star
+        ldx #8
+        jmp fl_next
+fl_star cmp #'*'
+        beq fl_wild
+        cmp #'a'
+        bcc fl_n3
+        cmp #'z'+1
+        bcs fl_n3
+        and #$DF
+fl_n3   cpx #11
+        bcs fl_next
+        sta d_nm,x
+        inx
+fl_next iny
+        cpy #EOS_NAME_MAX
+        bcc fl_n1
+        jmp fl_copy
+fl_wild lda #'?'
+        cpx #8
+        bcs fl_ext
+fl_base sta d_nm,x
+        inx
+        cpx #8
+        bcc fl_base
+fl_skip iny
+        cpy #EOS_NAME_MAX
+        bcs fl_both
+        lda (zp_t),y
+        beq fl_both
+        cmp #EOL
+        beq fl_both
+        cmp #'.'
+        bne fl_skip
+        ldx #8
+        jmp fl_next
+fl_both ldx #8                ; '*' without a dot matches every extension
+fl_ext  lda #'?'
+fl_e1   sta d_nm,x
+        inx
+        cpx #11
+        bcc fl_e1
+fl_copy ldy #10
+fl_c1   lda d_nm,y
+        sta (zp_q),y
+        dey
+        bpl fl_c1
+        rts
 
 
 getsec  ldx d_hint             ; sector fs_sec of fs_drv: zp_p, X; C=1
@@ -284,9 +418,9 @@ xs1     stx DSTATS
         sta DBUFLO
         lda zp_q+1
         sta DBUFHI
-        lda dv_szlo,y
+        sector_lo y
         sta DBYTLO
-        lda dv_szhi,y
+        lda dv_geom,y
         sta DBYTHI
         lda fs_sec
         sta DAUX1
@@ -304,31 +438,38 @@ xs1     stx DSTATS
 * directory the main one.
 * mn_rest: the FMS's mount, sector 1 at zp_p, A its EOSFS v2 revision byte
 * ($47 clean, $48 left with changes not all written): the filesystem size
-* and the rest of the header; C=1 another disk. A $48
+* and the rest of the header; C=1 another disk, N=1 invalid geometry. A $48
 * volume gets its quick check (mn_chk).
 mn_rest ldx fs_drv
         sta d_k
         ldy #33
         lda (zp_p),y
-        sta dv_szlo,x
+        beq mr_large
+        cmp #128
+        bne mr_bad
         iny
         lda (zp_p),y
-        sta dv_szhi,x
-mn_sz   ldy dv_szhi,x          ; 0, 1, 2: 128, 256, 512 bytes
-        lda shf_tab,y
-        sta dv_shf,x
-        lda xments_tab,y
-        sta dv_ments,x
-mr1     jsr mn_hdr2
+        bne mr_bad
+        beq mr_size
+mr_large iny
+        lda (zp_p),y
+        beq mr_bad
+        cmp #3
+        bcs mr_bad
+mr_size
+        sta dv_geom,x
+        jsr mn_hdr2
         php
         lda d_k
         cmp #$48
         bne mr2
         jsr mn_chk
 mr2     plp
+        lda #E_OK
         rts
-shf_tab dta b(7,8,9)
-xments_tab dta b(31,63,127)    ; EOSFS: extents per list sector
+mr_bad  lda #E_BADFMT
+        rts
+extent_slots dta b(31,63,127)  ; (sector size - 4) / 4, by dv_geom
 
 * mn_chk: the quick check of an EOSFS volume whose header says changes
 * were not all written (EOS stopped while writing): the free count again
@@ -350,11 +491,11 @@ mc1     ldx fs_drv
         adc #0
         sta fs_sec+1
         jsr getsec
-        bcs mc_r
+        jcs mc_r
         ldx fs_drv
-        lda dv_szlo,x
+        sector_lo x
         sta d_n
-        lda dv_szhi,x
+        lda dv_geom,x
         sta d_n+1
         lda zp_p
         sta zp_t
@@ -363,6 +504,15 @@ mc1     ldx fs_drv
         ldy #0
 mc2     lda (zp_t),y
         beq mc4
+        cmp #$FF
+        bne mc3
+        clc
+        lda d_v
+        adc #8
+        sta d_v
+        bcc mc4
+        inc d_v+1
+        jmp mc4
 mc3     lsr @
         bcc mc3a
         inc d_v
@@ -513,9 +663,9 @@ hs1     sty DSTATS
         jmp k_lsio
 * hh_len: DBYT = sector 1's size on drive d_y (256-byte disks: 128)
 hh_len  ldy d_y
-        lda dv_szlo,y
+        sector_lo y
         sta DBYTLO
-        lda dv_szhi,y
+        lda dv_geom,y
         sta DBYTHI
         cmp #1
         bne hl1
@@ -559,32 +709,21 @@ mn_hdr2
         iny
         lda (zp_p),y
         sta dv_hinthi,x
-        lda dv_nbmp,x          ; bits in the bitmap: nbmp << (shift + 3),
-        sta fs_t               ; at most $FFFF
-        lda #0
-        sta fs_t+1
-        sta fs_l
-        ldy dv_shf,x
-        iny
-        iny
-        iny
-mn_b1   asl fs_t
-        rol fs_t+1
-        rol fs_l
+        lda dv_geom,x          ; high byte of nbmp << (shift + 3)
+        clc
+        adc #2
+        tay
+        lda dv_nbmp,x
+mn_b1   asl @
+        bcs mn_bsat
         dey
         bne mn_b1
-        lda fs_l
         beq mn_b2
-        lda #$FF
-        sta fs_t
-        sta fs_t+1
-mn_b2   lda fs_t
-        sta dv_bitslo,x
-        lda fs_t+1
-        sta dv_bitshi,x
+mn_bsat lda #$FF               ; overflow: the exclusive bound is $FFFF
+mn_b2   sta dv_bitshi,x
         lda #0
         sta dv_hdirty,x
-        lda dv_szhi,x          ; another sector size: another disk
+        lda dv_geom,x          ; another sector size: another disk
         cmp fs_osz
         bne mn_new
         ldy #38

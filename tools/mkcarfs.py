@@ -16,6 +16,7 @@ from pathlib import Path
 
 CARDLEN = 0x1FF0
 BANK = 0x2000
+RESERVED_BANKS = 16       # CAR: occupies banks 9-24; filesystem code starts at 25
 DATE = (3, 11, 26)          # the files' date and time: fixed, so the image
 TIME = (12, 0, 0)           # is the same on every build
 
@@ -48,6 +49,9 @@ def main():
     banks = b''
     for i in range(0, len(data), CARDLEN):
         banks += data[i:i + CARDLEN].ljust(CARDLEN, b'\xff') + tail
+    if len(banks) > RESERVED_BANKS * BANK:
+        sys.exit('mkcarfs: CAR files exceed the 16 reserved banks')
+    banks += (b'\xff' * CARDLEN + tail) * (RESERVED_BANKS - len(banks) // BANK)
     Path(out).write_bytes(banks)
     print('mkcarfs: %d files, %d bytes, %d banks' % (len(files), len(data), len(banks) // BANK))
 

@@ -1,7 +1,7 @@
 ---
 title: "EOS: the Extendable Operating System"
 subtitle: "User manual, compatibility, hardware test, file system and benchmarks"
-date: "2026-11-22"
+date: "2026-11-28"
 documentclass: report
 toc: true
 toc-depth: 2
@@ -31,9 +31,9 @@ This is why Extended Operating System (EOS) was created.  It is a new DOS for th
 EOS (Extendable Operating System) is a small Linux-like environment for Atari
 8-bit computers. It retains enough of the documented SDX program ABI to run
 many existing relocatable programs, but its shell and native filesystem have
-EOS semantics. Its resident disk filesystem is EOSFS v2;
-foreign disk formats are handled by transient Toolkit utilities so their
-parsers and state do not consume kernel memory.
+EOS semantics. Its native disk filesystem is EOSFS v2. The resident DSK:
+driver also mounts SDFS, Atari DOS 2 and MyDOS volumes through separate
+cartridge banks for ordinary file operations.
 
 This manual covers getting started, configuring and operating EOS, using the
 full command set, and programming for EOS. Build and code maintenance
@@ -78,8 +78,9 @@ on through `O:` for D15, except for a letter that names a CIO device. When a
 handler for the letter is installed (the OS has C: E: K: P: S:, others come
 with drivers: R:, H:, N: ...), the letter is that device, never a drive:
 
-- `D:` is always D1:, as in programs that open `D:` through CIO (`DIR D:`,
-  `TYPE D:FILE.TXT`), whatever the current drive.
+- `D:` in EOS shell commands (`DIR D:`, `TYPE D:FILE.TXT`) names D1:.
+  A program opening `D:` through CIO uses the current drive; `D1:` remains
+  an explicit drive 1 reference.
 - `E:` is the screen (CON:), `P:` the printer (PRN:).
 - Other CIO letters (`C:`, `K:`, `S:`, `R:` ...) answer 130 (Nonexistent
   device): EOS's commands reach only its own devices.
@@ -106,12 +107,13 @@ cp D1:/notes.txt D2:/notes.txt
 
 The command line keeps the four most recent commands. Up and Down move through
 that history; Left and Right move the cursor, and TAB completes filenames.
-Each history entry retains its first 63 bytes, keeping the default reservation
-to 257 bytes.
+Each history entry retains its first 63 bytes. The four entries use 256 bytes
+at MEMLO, or a spare page in the second-level cache bank when one is active.
 
 Built-in command words and their traditional slash options are case-neutral.
-External command files, like every other native file, are looked up with exact
-case; the default cartridge files and examples use lowercase. In command
+Executable loading tries the exact EOSFS filename first, then a unique ASCII
+case-insensitive match. Other native file operations use exact names. The
+default cartridge files and examples use lowercase. In command
 syntax, square
 brackets mean optional text, `|` separates alternatives, and a word in
 lowercase such as `file` or `unit` stands for a value you supply. The options
@@ -159,6 +161,10 @@ and directory names are case-sensitive, and the keyboard starts in lowercase
 mode. The files shipped on `CAR:` use lowercase names. Built-in command words
 are not filenames and remain case-neutral. A semicolon separates entries in
 `$PATH` and `$MANPATH`.
+Program-facing read opens accept one case-insensitive match if no exact name
+exists. Two names differing only in case make that fallback ambiguous and
+return error 165. CIO also accepts `>` and backslash as path separators;
+SDX library `FOPEN` tries those separators after an exact EOSFS name miss.
 Commands can be redirected or piped where supported by the command processor;
 for example, `MAN DIR | LESS` views a manual page a screen at a time.
 
@@ -282,15 +288,16 @@ and `RMDIR` removes an empty directory. Check exact syntax with `MAN`.
 To run a program, enter its name. EOS searches `$PATH` and then the current
 directory. For a program in a specific location, give its path. `LOAD`
 loads without running; `X` provides additional load/run modes. Programs can
-be run directly from EOSFS or copied/imported from a foreign filesystem with
-a transient Toolkit utility.
+be run directly from a mounted EOSFS, SDFS, DOS 2 or MyDOS volume.
 
 ## 6. Disks and filesystems
 
-EOS mounts only EOSFS v2 volumes in the resident DSK: driver. SDFS, DOS 2 and
-MyDOS access belongs in transient Toolkit import/export/check tools. This
-keeps legacy directory parsers, 8.3 buffers and filesystem-specific state out
-of resident memory.
+DSK: mounts EOSFS v2, SDFS 2.0/2.1, Atari DOS 2.0S/2.5 and MyDOS volumes.
+The current drive's format is selected automatically. EOSFS keeps its exact
+case-sensitive names and native directory records; the foreign formats use
+their 8.3 names, directory records and allocation rules. Toolkit import,
+export and check commands remain available for explicit conversion and
+independent raw-sector validation.
 
 EOS looks at a disk again (for another disk in the drive) when a drive is
 used after more than a second without use; within a second of the last
@@ -346,7 +353,7 @@ cannot boot 512 byte sectors. See Building EOS for the host image command.
 ## 7. Devices, drivers, and memory
 
 `DEV` lists installed kernel devices; `MEM` reports memory use and selected
-memory mode. Core EOSFS DSK: and SIO support is built into EOS. Additional
+memory mode. Core DSK: filesystem and SIO support is built into EOS. Additional
 drivers and utilities are supplied in the cartridge or can be loaded from
 disk with `DEVICE` in `EOSSYS.SYS` / `CONFIG.SYS`.
 
@@ -355,9 +362,9 @@ disk with `DEVICE` in `EOSSYS.SYS` / `CONFIG.SYS`.
 `DEVICE name [parameters]` loads a `name.SYS` file from the normal program
 search locations, or activates an EOS built-in driver. The following list
 covers the EOS-supplied drivers and their parameters. Drivers not listed here
-may have their own documentation. The EOSFS disk path and SIO dispatch are
-resident kernel services. `DEVICE SIO /A` or `/C` can still select the OS SIO
-path; no foreign filesystem driver is resident.
+may have their own documentation. DSK: dispatches EOSFS, SDFS, DOS 2 and
+MyDOS from resident cartridge banks. `DEVICE SIO /A` or `/C` can still select
+the OS SIO path.
 
 | Driver | Syntax | Behavior and options |
 | --- | --- | --- |
@@ -434,8 +441,8 @@ man ls
 ## 9. Compatibility notes
 
 EOS is not a drop-in filesystem or shell replacement for SDX. It runs many
-SDX relocatable programs through documented compatible entry points. Disk format
-compatibility is provided by transient Toolkit programs, not resident mounts.
+SDX relocatable programs through documented compatible entry points. DSK:
+provides resident access to EOSFS, SDFS, Atari DOS 2 and MyDOS volumes.
 Compatibility does not mean every program's hardware
 assumptions or every third-party driver works on every Atari configuration.
 
@@ -764,7 +771,7 @@ device-specific error codes.
 
 | Symbol | Inputs and result |
 | --- | --- |
-| `FOPEN` | `FILE_P`; mode `$0778`, scan `$0779`, attr `$077A`; opens `file_id`. Low-nibble modes: `$04` read, `$08` create/write, `$09` append, `$0C` read/write update. Add `$10` for direct directory access: `$14` read entries, `$1C` read/write directory entries. `scan` low bits 0-3 require P/H/A/D attributes; corresponding high bits 4-7 exclude them. For create, `attr` sets P/H/A and bit `$40` requests a symbolic link. Failure uses `U_FAIL`. |
+| `FOPEN` | `FILE_P`; mode `$0778`, scan `$0779`, attr `$077A`; opens `file_id`. Low-nibble modes: `$04` read, `$08` create/write, `$09` append, `$0C` read/write update. Add `$10` for direct directory access: `$14` read entries, `$1C` read/write directory entries. `scan` low bits 0-3 require P/H/A/D attributes; corresponding high bits 4-7 exclude them. For create, `attr` sets P/H/A and bit `$40` requests a symbolic link. Read mode tries exact names first, then a unique ASCII case-insensitive match; `>` and backslash filespecs also retry as slash paths after an exact miss. Failure uses `U_FAIL`. |
 | `FCLOSE` | Closes current `file_id`; failure uses `U_FAIL`. |
 | `FCLOSEAL` | Closes files owned at current `SYSLEVEL` or deeper; returns X=0. |
 | `FCLEVEL` | A is the ownership level to assign to current `file_id`; `$FF` exempts it from `FCLOSEAL`. |
@@ -1996,10 +2003,10 @@ Syntax:
 
 Alias: REN
 
-Renames the matching files. Drive and path go with the old name only; both names are needed. Wildcards in the new name keep the characters of the old one. If the new name exists, error 151 is shown and nothing is renamed.
+Renames the matching files. Drive and path go with the old name only; both names are needed. On SDFS, DOS 2 and MyDOS, wildcards in the new 8.3 name keep characters of the old name. EOSFS requires an exact new name. If the new name exists, error 151 is shown and nothing is renamed.
 
 Examples:
- REN *.BAK *.DOC
+ REN D2:*.BAK *.DOC
  RENAME D2:AC*.* *.XX
 
 See also: RENDIR, COPY
@@ -2782,8 +2789,8 @@ Syntax:
  fsexport source Dn:
 
 Copies one EOSFS file into the root directory of an existing DOS2/MyDOS or
-SDFS disk. The destination is accessed through raw physical sectors and is
-never mounted by EOS.
+SDFS disk. This utility uses raw physical sectors even though DSK: can mount
+those formats for ordinary file access.
 
 Foreign names are uppercase 8.3. FSEXPORT prints the exact mapped destination
 name, including case loss, character replacement or shortening, before any
@@ -2926,6 +2933,38 @@ larger numbers wrap around.
 Examples:
  HEXDEC 255
  HEXDEC $1A2B3C
+```
+
+##### IDEFLSH
+
+```text
+IDEFLSH - install EOS in IDE Plus 2.0
+
+Syntax:
+ IDEFLSH [d:][path]EOSIDE.ROM
+
+Writes a 320 KiB EOS image to the first five 64 KiB sectors of the IDE Plus
+SDX flash chip. The upper flash sectors and the separate IDE Plus PBI BIOS
+are kept. It accepts the AMD Am29F040(B) chip.
+
+The program checks the image size, stages the first 28 banks in 14 free
+16 KiB extended-memory banks and checks that the remaining 12 banks are
+empty apart from the common reset tail. It then checks the IDE Plus bank
+latch, flash chip ID and protection status of all five sectors before
+erasing. Start EOS or SDX without a RAM disk.
+The Altirra tests use 576 KiB under SDX and EOS.
+
+After Y, keep power on until the machine restarts. If chip detection fails
+or a sector is protected, the flash is not erased. If an erase, write or
+verify error is shown, use
+the vendor SDX recovery path. Hardware flashing has been tested in Altirra;
+real hardware has not yet been verified. A test-only build in Altirra makes
+sector 2 report protected and confirms that the flasher refuses before
+erase with the whole flash unchanged. Altirra's IDE Plus storage write
+protect switch does not protect the separate SDX chip.
+
+EOSMAINT.atr and EOSIDE.atr contain IDEFLSH.COM and EOSIDE.ROM. The former
+is an EOSFS maintenance disk; the latter is SDX-readable.
 ```
 
 ##### INSTALL
@@ -3822,6 +3861,26 @@ Testing this setup on your own machine: follow
 [EOS Hardware Test](#hardware-test), which lists each step and what the
 emulator showed.
 
+### IDE Plus 2.0 SDX slot
+
+`EOS_IDEPLUS.rom` is the raw 320 KiB EOS image for the IDE Plus's separate
+SDX flash chip. `EOSIDE.atr` is a SpartaDOS-readable installation disk with
+that image and `IDEFLSH.COM`. Boot the IDE Plus's existing SDX with the ATR
+on a serial drive and run `IDEFLSH D1:EOSIDE.ROM` from its prompt. The
+flasher needs 14 free 16 KiB extended-memory banks, so leave the RAM disk
+off. It validates the image, bank latch, flash ID and all five sector
+protection bits before erasing, then
+writes and verifies the first five 64 KiB flash sectors. The IDE Plus PBI
+BIOS is separate and remains unchanged. Keep the IDE Plus SDX module enabled
+to boot EOS after installation.
+
+Later updates can run from the installed EOS with `EOSMAINT.atr` in D1::
+`IDEFLSH EOSIDE.ROM`. Altirra tests cover both paths with the IDE Plus
+storage write protect control enabled. The switch protects storage and did
+not block SDX flashing in those tests. A test-only build simulates a protected
+SDX flash sector and confirms that the flasher refuses without erasing.
+Real hardware has not yet been verified.
+
 ### Other targets
 
 - **AtariMax/Maxflash 8 Mbit:** the standard `EOS.car`; all emulator suites
@@ -3843,8 +3902,9 @@ emulator showed.
 EOS is a new, small Linux-like operating environment for Atari 8-bit
 computers. It retains selected documented SDX and BW-DOS program interfaces,
 but it is not a drop-in shell or filesystem replacement. Compatibility here
-means a named program ABI or transient interchange tool; it never implies a
-hidden case-folding, 8.3, SDFS, or DOS2 mount fallback.
+means a named program ABI or an explicitly supported disk format. Foreign
+disk access uses an 8.3 name and path adapter; native EOSFS names and records
+remain unchanged.
 
 ## A ground-up implementation
 
@@ -3876,7 +3936,7 @@ See [Why EOS?](#why-eos) for the project's motivation and
 
 | Program or environment | Support |
 | --- | --- |
-| SpartaDOS X 4.5 relocatable programs | Supported through the SDX loader and documented library/kernel interfaces. |
+| SpartaDOS X 4.5 relocatable programs | Supported through the SDX loader and documented library/kernel interfaces when they use file operations rather than SDFS raw records or sector maps. |
 | SpartaDOS X commands and drivers | Programs using documented imports often run; foreign filesystem drivers and undocumented internals are not resident compatibility targets. |
 | BW-DOS programs | Supported through EOS's bounded BW-DOS program environment. |
 | Atari DOS 2/2.5 and MyDOS Atari binaries | Supported when the program uses compatible Atari binary and OS conventions. |
@@ -3890,13 +3950,23 @@ DOS programs; software that depends on undocumented internals, a particular
 serial device, memory expansion, video hardware, or exact timing may need
 machine-specific testing.
 
+At the program boundary, CIO `D:` uses the current drive while `D1:` names
+drive 1. CIO read mode 36 searches `$PATH` after a direct miss. The D: handler
+supports the SDX directory mode 6 options, XIO 32 directory rename, XIO 40
+binary load, XIO 49 attribute selection and changes, and XIO 254's EOS
+formatter menu. CIO accepts `>` and backslash as directory separators.
+Read opens and executable loading try the exact EOSFS name first, then accept
+one ASCII case-insensitive match; ambiguous case twins return an error. SDX
+`FOPEN` also retries a missed `>` or backslash filespec as a slash path. Native
+EOSFS still stores case-sensitive names, including literal `>` and backslash.
+
 ## Disk and file-system compatibility
 
 | Disk format | Read/write | Boot notes |
 | --- | --- | --- |
-| EOSFS v2 | Resident read/write | The only resident mounted filesystem; bootable with 128/256-byte sectors. |
-| SDFS 2.0/2.1 | Transient inspect/check/import/export/create | Accessed by Toolkit raw-sector commands, never mounted. |
-| Atari DOS 2.0S/2.5 and MyDOS | Transient inspect/check/import/export/create | Accessed by Toolkit raw-sector commands, never mounted. |
+| EOSFS v2 | Resident read/write | EOS's native filesystem; bootable with 128/256-byte sectors. |
+| SDFS 2.0/2.1 | Resident read/write | Mounted by DSK: through its own bank; 8.3 names and SDFS directory records. |
+| Atari DOS 2.0S/2.5 and MyDOS | Resident read/write | Mounted by DSK: through the DOS 2/MyDOS bank; their directory and sector-chain limits apply. |
 | EOSFS v1 and BW-DOS disk formats | Not mounted | Convert with an appropriate external/host tool; there is no legacy fallback. |
 
 EOS itself starts from its AtariMax cartridge. Its configuration and startup
@@ -3906,10 +3976,12 @@ and is not used as EOS startup configuration. For EOS's boot marker and
 filesystem details, see the [User Manual](#user-manual).
 
 Atari DOS, MyDOS and SDFS volumes retain their own naming, directory and
-capacity constraints. `fsinfo` reads/checks/imports them, `fsexport` writes an
-explicit mapped 8.3 root file, and `fscreate` creates the bounded 720x128
-profiles. EOSFS uses clean/dirty revisions `$47`/`$48`; foreign systems must
-not interpret its extent lists as SDFS sector maps.
+capacity constraints. DSK: selects the format for each drive and routes
+ordinary file and directory operations to the appropriate cartridge bank.
+`fsinfo` still provides an independent raw-sector check/import path;
+`fsexport` reports its mapped 8.3 destination before writing; `fscreate`
+creates bounded 720x128 foreign profiles. EOSFS uses clean/dirty revisions
+`$47`/`$48`; foreign systems do not interpret its extent lists as SDFS maps.
 
 ## Compatibility boundaries
 
@@ -3918,10 +3990,15 @@ the SDX D3 filesystem-driver interface (including FATFS and CPMFS drivers) out
 of scope. 65816-specific kernel interfaces are not considered
 supported because they have not been verified on 65816 hardware. Optional
 drivers also require the hardware, memory, and serial devices they target.
+Programs that inspect SDFS's 23-byte raw directory records or sector maps
+need a format-specific adapter; EOSFS exposes its own 44-byte records and
+extent lists. Programs using ordinary D: file operations can access DOS 2,
+MyDOS and SDFS media directly. Programs relying on a format's raw directory
+layout or sector allocation rules still require testing on that format.
 
 Retain a backup of important media before filesystem changes. Use EOSFS for
-native work. Use the explicit Toolkit import/export commands when exchanging
-data with SDFS, DOS2 or MyDOS; lossy names are reported before writing.
+native long names. Use the Toolkit import/export commands when an explicit
+conversion or preflight name mapping is useful.
 
 ## Hardware and emulator support
 
@@ -4063,8 +4140,18 @@ write-protected flash stops before erasing and the old DOS still boots; too
 few free banks are refused. Not verified on real hardware, and only for the
 chips listed: an unknown chip ID stops before anything is erased.
 
-The IDE2.0PLUS BIOS is written by its vendor's updater (`BIOS21.COM`), which
-runs under EOS. EOS has no SIC! flasher: the SIC!'s flash write enable and
+IDEFLSH writes the separate IDE Plus 2.0 SDX chip. It stages the used image
+banks in 14 free extended banks, checks every byte of the unstaged padding,
+checks the chip ID and all five sector protection bits, erases the first five
+64 KiB sectors, writes and verifies
+40 banks, and cold starts. The upper flash sectors and separate PBI BIOS stay
+unchanged. Altirra tests install from SDX and update from EOS, including with
+IDE Plus storage write protection enabled; malformed padding is refused
+before erase. A test-only build makes sector 2 report protected and verifies
+the flash remains unchanged. Altirra does not natively emulate protected SDX
+sectors, and real hardware has not yet been verified. The IDE2.0PLUS PBI
+BIOS is written by its vendor's updater (`BIOS21.COM`), which runs under EOS.
+EOS has no SIC! flasher: the SIC!'s flash write enable and
 its chips have not been exercised in an emulator test yet.
 
 # Hardware Test: Ultimate 1MB with an IDE2.0PLUS {#hardware-test}
@@ -4094,6 +4181,7 @@ driver, no RAM disk, so the flasher has room for the image) and
 | --- | --- |
 | `eos_u1mb.rom`, `eos_u1mb.md5` | the U1MB slot image and its MD5 |
 | `u1mbflsh.com`, `u1mbchk.com` | write / check the image |
+| `eoside.rom`, `eoside.md5`, `ideflsh.com` | the IDE Plus SDX-slot image, checksum and flasher |
 | `apt.com`, `format.com` | partition the hard disk, make file systems |
 | `md5.com`, `meminfo.com`, `mach.com` | check files, memory, the machine |
 | `man/*.man` | their help pages: `type man/apt.man` |
@@ -4218,20 +4306,43 @@ files.
 Send the notes from each step. For anything that differs, the exact
 message and what was on the screen before it help most.
 
+## IDE Plus 2.0 SDX-slot installation
+
+This is a separate setup: EOS runs from the IDE Plus SDX chip. Boot the IDE
+Plus's existing SDX with `EOSIDE.atr` on a serial drive. Leave the RAM disk
+off so that at least 14 extended 16 KiB banks are free. At the SDX prompt:
+
+    IDEFLSH D1:EOSIDE.ROM
+
+Use the drive letter holding the ATR. Answer `Y` and wait for the cold start
+into EOS. Keep the IDE Plus SDX module enabled. `IDEFLSH` checks the image,
+bank latch, flash ID and five sector protection bits before erasing. It
+writes the first five sectors of the SDX flash and verifies them. The
+separate PBI BIOS is not changed. For a
+later update, boot the installed EOS with `EOSMAINT.atr` in D1: and run
+`IDEFLSH EOSIDE.ROM`.
+
+In Altirra, both paths worked with the IDE Plus storage write protect switch
+on. That switch protects the storage device and did not block SDX flashing.
+The image and the upper flash sectors were byte checked after installation.
+Altirra does not natively emulate protected SDX flash sectors. A test build
+simulates a protected sector and confirms that the flasher refuses before
+erase with the chip unchanged. Real hardware has not yet been verified.
+
 # EOSFS: the EOS File System {#eosfs-format}
 
 Version 2 specification. The EOSFS specification is covered by the project's
 MIT License.
 
-EOSFS is EOS's resident filesystem. SDFS and Atari DOS volumes are handled by
-transient Toolkit programs, keeping their parsers and compatibility state out
-of the always-resident kernel.
+EOSFS is EOS's native filesystem. The resident DSK: device also mounts SDFS,
+Atari DOS 2 and MyDOS volumes through separate cartridge banks. Those formats
+keep their own 8.3 records and disk allocation rules.
 
 EOS is a ground-up rewrite: its kernel, loader, command processor, and
 filesystem implementation are new EOS code, not a port of BW-DOS's FMS or a
 patched SDX filesystem. EOSFS has its own extent allocation and length-tagged
-directory records. Native callers see that one record shape even for compact
-read-only `CAR:` storage; no native command parses an SDFS/8.3 record.
+directory records. EOSFS callers see that record shape even for compact
+read-only `CAR:` storage; foreign volumes expose their own 8.3 records.
 
 Development uses modern host-side tools for speed and accuracy: MADS assembles
 the 6502 code, Python utilities create and check filesystem images, a host-side
@@ -4342,19 +4453,20 @@ uncheckable format.
 * Complete: resident linear directory scanning, case-sensitive glob matching,
   create, rename, timestamps, directory growth and FORMAT output use v2 records.
 * Complete: the resident mount accepts only EOSFS v2 revisions `$47`/`$48`.
-* Complete: bank 7 now contains only EOSFS extent, mount, direct-transfer and
-  dirty-header helpers. Its DOS2/MyDOS dispatch paths are unreachable, the v1
-  directory-index code is not assembled, and their resident workspace has
-  been removed. Foreign filesystems are no longer mount targets.
+* Complete: the primary FMS bank handles EOSFS; format selection dispatches
+  SDFS and DOS 2/MyDOS calls to their own cartridge banks. Bank 7 contains
+  EOSFS extent, mount, direct-transfer and dirty-header helpers plus the
+  8.3 name adapter. Foreign backend state is shared in resident RAM.
 * Complete: the resident size gate requires `MEMLO <= $17C9`, under-ROM state
-  through at most `$C7A7`; the current end is `$C798`, and the cache is fixed
+  through at most `$C7A7`; the current end is `$C74B`, and the cache is fixed
   at `$C800`. Seven 512-byte cache
   slots remain. The 128-byte conditional continuation buffer occupies
-  `$C718-$C797`; foreign-media features do not consume this space.
+  `$C64A-$C6C9`; foreign-media state is allocated in main RAM.
 * Complete: transient Toolkit support. `fsinfo` detects, recursively lists,
   checks and imports DOS2/MyDOS and SDFS. `fsexport` performs explicit export
   with lossy-name/collision reporting, and `fscreate` explicitly creates the
-  bounded 720x128 foreign profiles. None adds a resident parser or formatter.
+  bounded 720x128 foreign profiles. These tools remain useful for explicit
+  conversion and independent checks alongside resident mounting.
 
 `eos/fmsx.icl` remains the extent implementation: sector lookup, growing the
 last extent, adding/chaining extent-list sectors, sparse reads and trimming.
@@ -4402,17 +4514,17 @@ sector at once unless the disk is full or fragmented).
 
 # Benchmarks {#benchmarks}
 
-EOS on its own file system (EOSFS, docs/EOSFS.md) against SpartaDOS X 4.50 on
-SDFS, with EOS on SDFS for reference. Each system runs the same jobs on the same
-disk (720 KB, 2880 sectors of 256 bytes) in the same emulated machine (Altirra,
-NTSC, a US Doubler drive). Times are frames (1/60 s) between two readings of
+EOS on EOSFS and SpartaDOS X 4.50 on SDFS run the same workloads and file
+payloads on disks with 2,880 sectors of 256 bytes. Altirra runs at NTSC
+timing. Times are frames (1/60 s) between two readings of
 the frame counter (tests/eos/TCK.COM); shorter is faster. The charts show each
 time against SDX's for the same job. Made by `tools/bench.py` (the runs, to
 build/bench.json) and `tools/benchmd.py` (this page).
 
 The jobs:
 
-- **Copy**: COPY of a 40 KB file to a new one (read and write).
+- **Copy**: EOS CP or SDX COPY of a 40 KiB file to a new file on the same drive.
+  The filesystems choose their own sector placement, which affects accurate-drive timings.
 - **DIR**: the listing of a directory of 60 files (to NUL:).
 - **Seek**: 120 seeks to positions spread over a 300 KB file, one byte read at
   each (tests/eos/SKT.COM, with its loading): positioning inside a big file.
@@ -4432,12 +4544,12 @@ and its look-ups) and how fast its SIO driver moves the bytes.
 
 ![the DOS's own time](bench/fs.png)
 
-| job | SDX 4.50, SDFS | EOS, SDFS | EOS, EOSFS | EOS, EOSFS vs SDX |
-|---|---|---|---|---|
-| Copy a 40 KB file | 722 | 579 | 588 | 1.2x |
-| List 60 files (DIR) | 324 | 196 | 202 | 1.6x |
-| 120 seeks in a 300 KB file | 803 | 442 | 247 | 3.3x |
-| Open 3 files of 300 | 374 | 257 | 131 | 2.9x |
+| job | SDX 4.50, SDFS | EOS, EOSFS | EOS, EOSFS vs SDX |
+|---|---|---|---|
+| Copy a 40 KB file | 720 | 563 | 1.3x |
+| List 60 files (DIR) | 323 | 198 | 1.6x |
+| 120 seeks in a 300 KB file | 806 | 237 | 3.4x |
+| Open 3 files of 300 | 379 | 188 | 2.0x |
 
 ## With a real drive's timing
 
@@ -4447,12 +4559,12 @@ US Doubler for its Ultra Speed rate (`?`) and use it.
 
 ![drive time](bench/drive.png)
 
-| job | SDX 4.50, SDFS | EOS, SDFS | EOS, EOSFS | EOS, EOSFS vs SDX |
-|---|---|---|---|---|
-| Copy a 40 KB file | 6005 | 4743 | 5019 | 1.2x |
-| List 60 files (DIR) | 961 | 475 | 786 | 1.2x |
-| 120 seeks in a 300 KB file | 12659 | 8439 | 4744 | 2.7x |
-| Open 3 files of 300 | 2234 | 1610 | 1798 | 1.2x |
+| job | SDX 4.50, SDFS | EOS, EOSFS | EOS, EOSFS vs SDX |
+|---|---|---|---|
+| Copy a 40 KB file | 6030 | 4757 | 1.3x |
+| List 60 files (DIR) | 986 | 549 | 1.8x |
+| 120 seeks in a 300 KB file | 12734 | 4257 | 3.0x |
+| Open 3 files of 300 | 2235 | 1823 | 1.2x |
 
 ## With extended memory: the second-level cache
 
@@ -4463,10 +4575,10 @@ jobs, EOS on EOSFS, on 64K and on 320K (RAMBO):
 
 | job | 64K, Altirra's drive | 320K | 64K, real drive timing | 320K |
 |---|---|---|---|---|
-| Copy a 40 KB file | 588 | 599 | 5019 | 4659 |
-| List 60 files (DIR) | 202 | 200 | 786 | 348 |
-| 120 seeks in a 300 KB file | 247 | 311 | 4744 | 4855 |
-| Open 3 files of 300 | 131 | 122 | 1798 | 488 |
+| Copy a 40 KB file | 563 | 581 | 4757 | 4696 |
+| List 60 files (DIR) | 198 | 199 | 549 | 497 |
+| 120 seeks in a 300 KB file | 237 | 300 | 4257 | 4258 |
+| Open 3 files of 300 | 188 | 193 | 1823 | 1660 |
 
 Directories and big directories gain most; a copy streams past it (sectors
 read or written to their end are not kept); random seeks cost a little: the
@@ -4491,8 +4603,8 @@ each time.
 | Substring p | 800 | 398 | 2.01x |
 | 8/16/24-bit | 1203 | 926 | 1.30x |
 | 32-bit long | 1356 | 928 | 1.46x |
-| Hex strings | 856 | 450 | 1.90x |
-| Average | 965.167 | 583.667 | 1.65x |
+| Hex strings | 856 | 451 | 1.90x |
+| Average | 965.167 | 583.833 | 1.65x |
 
 ## Every benchmark
 
@@ -4502,28 +4614,33 @@ EOS (on EOSFS) against SDX in every job, with both timings, and PRINTF.
 
 All the runs, in frames (1/60 s; seconds in brackets):
 
-| job | timing | SDX 4.50, SDFS | EOS, SDFS | EOS, EOSFS |
-|---|---|---|---|---|
-| Copy a 40 KB file | DOS only | 722 (12.0 s) | 579 (9.7 s) | 588 (9.8 s) |
-| List 60 files (DIR) | DOS only | 324 (5.4 s) | 196 (3.3 s) | 202 (3.4 s) |
-| 120 seeks in a 300 KB file | DOS only | 803 (13.4 s) | 442 (7.4 s) | 247 (4.1 s) |
-| Open 3 files of 300 | DOS only | 374 (6.2 s) | 257 (4.3 s) | 131 (2.2 s) |
-| Copy a 40 KB file | drive | 6005 (100.1 s) | 4743 (79.0 s) | 5019 (83.7 s) |
-| List 60 files (DIR) | drive | 961 (16.0 s) | 475 (7.9 s) | 786 (13.1 s) |
-| 120 seeks in a 300 KB file | drive | 12659 (211.0 s) | 8439 (140.7 s) | 4744 (79.1 s) |
-| Open 3 files of 300 | drive | 2234 (37.2 s) | 1610 (26.8 s) | 1798 (30.0 s) |
+| job | timing | SDX 4.50, SDFS | EOS, EOSFS |
+|---|---|---|---|
+| Copy a 40 KB file | DOS only | 720 (12.0 s) | 563 (9.4 s) |
+| List 60 files (DIR) | DOS only | 323 (5.4 s) | 198 (3.3 s) |
+| 120 seeks in a 300 KB file | DOS only | 806 (13.4 s) | 237 (4.0 s) |
+| Open 3 files of 300 | DOS only | 379 (6.3 s) | 188 (3.1 s) |
+| Copy a 40 KB file | drive | 6030 (100.5 s) | 4757 (79.3 s) |
+| List 60 files (DIR) | drive | 986 (16.4 s) | 549 (9.2 s) |
+| 120 seeks in a 300 KB file | drive | 12734 (212.2 s) | 4257 (71.0 s) |
+| Open 3 files of 300 | drive | 2235 (37.2 s) | 1823 (30.4 s) |
 
 The runs' raw results are in build/bench.json (tools/bench.py).
 
 ## Why
 
-- EOS does less work per sector: a larger cache (9 buffers), writes kept
-  until a file is closed or the cache needs the buffer, and a directory
-  read without per-entry overhead.
+- CP requests a temporary 32 KiB buffer so a same-drive copy can read and
+  write longer runs of sectors before switching between source and destination.
+  It falls back to 16, 4 or 1 KiB, then 256 bytes when memory is tight.
+- EOS keeps seven sector buffers in its primary cache and defers dirty
+  writes until a file closes or the cache needs a buffer.
 - EOSFS keeps a file as extents (runs of sectors), so positioning is
   arithmetic on the extent list instead of a walk through SDFS's sector maps.
-- EOSFS directories have a name index: opening a file reads the index, then
-  only the entries whose name hash matches, not the whole directory.
+- EOSFS's 44-byte records make the 300-file directory span 52 sectors,
+  against 28 sectors for SDFS's 23-byte records. Exact opens in large
+  directories check near the previous match, then scan from the beginning
+  if needed. A disk-command trace counted 56 EOS directory reads across
+  the three nearby late opens, down from 150 before the hint; SDX read 82.
 - With a real drive, the disk's rotation and the serial transfers take most
   of the time, so the differences are smaller.
 - EOS keeps a disk's cached sectors from one command to the next while the
@@ -4543,142 +4660,3 @@ The runs' raw results are in build/bench.json (tools/bench.py).
 - PRINTF keeps what it prints and writes it 16 characters at a time: one
   call through the kernel and CIO for each 16 characters instead of one for
   each character. DIR and other commands print through it as well.
-
-## From BASIC, against Atari DOS 2.5, MyDOS and SpartaDOS X
-
-The same Atari BASIC program, tests/bench/BENCH.BAS, on each DOS, with EOS
-beside it on the same kind of disk: an Atari DOS 2 disk (720 x 128) against
-DOS 2.5, a MyDOS disk (720 x 256) against MyDOS 4.53/4, an SDFS disk
-(720 x 256) against SpartaDOS X (whose ATARIDOS.SYS only reads DOS 2 disks).
-BENCH.BAS and its files are in D2:; each DOS boots as it does (DOS 2.5 and
-MyDOS from their own disks in D1:, EOS and SDX from their cartridges) and
-runs BASIC (the emulator's Altirra BASIC 1.59, the same for all). Times are
-frames from the frame counter, around each job; shorter is faster; a
-negative number is the error the job stopped with. Made by
-`tools/basbench.py`.
-
-Two timings: **DOS** has Altirra's SIO patch, with EOS and SDX set to the
-OS's SIO (SIOSET 2 NORMAL), so every DOS's transfers take no time and the
-DOS's own work is what is measured; **drive** is a US Doubler with accurate
-timing, each DOS as it is: EOS and SDX use its Ultra Speed, DOS 2.5 and MyDOS
-the standard speed (they have no high speed SIO), as a user would have it.
-
-### Atari DOS 2.5, DOS timing
-
-![EOS against Atari DOS 2.5](bench/basic-dos25.png)
-
-| job | Atari DOS 2.5 | EOS | EOS vs Atari DOS 2.5 |
-|---|---|---|---|
-| PUT 4 KB, a byte at a time | 2862 | 2855 | 1.0x |
-| GET them back | 767 | 765 | 1.0x |
-| Write 16 KB in one CIO call | 29 | 26 | 1.1x |
-| Read it in one call | 27 | 15 | 1.8x |
-| PRINT # 200 lines | 167 | 177 | 0.9x |
-| INPUT # them | 173 | 163 | 1.1x |
-| Create 30 files | 32 | 75 | 0.4x |
-| Directory listing (OPEN mode 6) | 18 | 28 | 0.6x |
-| Open the 30th file 20 times | 12 | 23 | 0.5x |
-| 64 NOTE/POINT seeks, a byte each | 92 | 120 | 0.8x |
-| Rename 30 files | 35 | 60 | 0.6x |
-| Delete 30 files | 29 | 57 | 0.5x |
-
-EOS is faster on 5 of the 12 jobs.
-
-### Atari DOS 2.5, drive timing
-
-| job | Atari DOS 2.5 | EOS | EOS vs Atari DOS 2.5 |
-|---|---|---|---|
-| PUT 4 KB, a byte at a time | 3874 | 3457 | 1.1x |
-| GET them back | 1098 | 1055 | 1.0x |
-| Write 16 KB in one CIO call | 2758 | 1034 | 2.7x |
-| Read it in one call | 970 | 902 | 1.1x |
-| PRINT # 200 lines | 2223 | 735 | 3.0x |
-| INPUT # them | 1257 | 480 | 2.6x |
-| Create 30 files | 6194 | 1454 | 4.3x |
-| Directory listing (OPEN mode 6) | 104 | 27 | 3.9x |
-| Open the 30th file 20 times | 1485 | 23 | 64.6x |
-| 64 NOTE/POINT seeks, a byte each | 1198 | 1156 | 1.0x |
-| Rename 30 files | 1375 | 391 | 3.5x |
-| Delete 30 files | 4890 | 1322 | 3.7x |
-
-EOS is faster on 12 of the 12 jobs.
-
-### MyDOS 4.53/4, DOS timing
-
-![EOS against MyDOS 4.53/4](bench/basic-mydos.png)
-
-| job | MyDOS 4.53/4 | EOS | EOS vs MyDOS 4.53/4 |
-|---|---|---|---|
-| PUT 4 KB, a byte at a time | 2849 | 2849 | 1.0x |
-| GET them back | 765 | 760 | 1.0x |
-| Write 16 KB in one CIO call | 24 | 15 | 1.6x |
-| Read it in one call | 22 | 8 | 2.8x |
-| PRINT # 200 lines | 151 | 159 | 0.9x |
-| INPUT # them | 169 | 153 | 1.1x |
-| Create 30 files | 34 | 85 | 0.4x |
-| Directory listing (OPEN mode 6) | 25 | 28 | 0.9x |
-| Open the 30th file 20 times | 13 | 22 | 0.6x |
-| 64 NOTE/POINT seeks, a byte each | 93 | 128 | 0.7x |
-| Rename 30 files | 40 | 64 | 0.6x |
-| Delete 30 files | 33 | 68 | 0.5x |
-
-EOS is faster on 4 of the 12 jobs.
-
-### MyDOS 4.53/4, drive timing
-
-| job | MyDOS 4.53/4 | EOS | EOS vs MyDOS 4.53/4 |
-|---|---|---|---|
-| PUT 4 KB, a byte at a time | 3390 | 3285 | 1.0x |
-| GET them back | 1111 | 1007 | 1.1x |
-| Write 16 KB in one CIO call | 971 | 821 | 1.2x |
-| Read it in one call | 858 | 658 | 1.3x |
-| PRINT # 200 lines | 988 | 627 | 1.6x |
-| INPUT # them | 850 | 376 | 2.3x |
-| Create 30 files | 7404 | 2017 | 3.7x |
-| Directory listing (OPEN mode 6) | 195 | 27 | 7.2x |
-| Open the 30th file 20 times | 2759 | 23 | 120.0x |
-| 64 NOTE/POINT seeks, a byte each | 1469 | 1314 | 1.1x |
-| Rename 30 files | 4460 | 432 | 10.3x |
-| Delete 30 files | 7402 | 2021 | 3.7x |
-
-EOS is faster on 12 of the 12 jobs.
-
-### SpartaDOS X 4.50, DOS timing
-
-![EOS against SpartaDOS X 4.50](bench/basic-sdx.png)
-
-| job | SpartaDOS X 4.50 | EOS | EOS vs SpartaDOS X 4.50 |
-|---|---|---|---|
-| PUT 4 KB, a byte at a time | 3152 | 2857 | 1.1x |
-| GET them back | 1029 | 762 | 1.4x |
-| Write 16 KB in one CIO call | 161 | 22 | 7.3x |
-| Read it in one call | 109 | 44 | 2.5x |
-| PRINT # 200 lines | 726 | 172 | 4.2x |
-| INPUT # them | 252 | 159 | 1.6x |
-| Create 30 files | 1192 | 446 | 2.7x |
-| Directory listing (OPEN mode 6) | 77 | 29 | 2.7x |
-| Open the 30th file 20 times | 331 | 105 | 3.2x |
-| 64 NOTE/POINT seeks, a byte each | 273 | 138 | 2.0x |
-| Rename 30 files | 771 | 331 | 2.3x |
-| Delete 30 files | 821 | 301 | 2.7x |
-
-EOS is faster on 12 of the 12 jobs.
-
-### SpartaDOS X 4.50, drive timing
-
-| job | SpartaDOS X 4.50 | EOS | EOS vs SpartaDOS X 4.50 |
-|---|---|---|---|
-| PUT 4 KB, a byte at a time | 3508 | 3101 | 1.1x |
-| GET them back | 1182 | 965 | 1.2x |
-| Write 16 KB in one CIO call | 879 | 731 | 1.2x |
-| Read it in one call | 681 | 670 | 1.0x |
-| PRINT # 200 lines | 1335 | 439 | 3.0x |
-| INPUT # them | 540 | 368 | 1.5x |
-| Create 30 files | 9408 | 4973 | 1.9x |
-| Directory listing (OPEN mode 6) | 171 | 71 | 2.4x |
-| Open the 30th file 20 times | 1750 | 738 | 2.4x |
-| 64 NOTE/POINT seeks, a byte each | 1303 | 1162 | 1.1x |
-| Rename 30 files | 3827 | 2030 | 1.9x |
-| Delete 30 files | 6091 | 3310 | 1.8x |
-
-EOS is faster on 12 of the 12 jobs.

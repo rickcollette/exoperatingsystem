@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """docs/BENCHMARKS.md and its charts (docs/bench/*.svg: fs, drive, printf,
 summary) from build/bench.json (tools/bench.py): EOS on EOSFS against SDX on
-SDFS, EOS on SDFS for reference, and PRINTF (the Toolkit's PFTEST).
+SDFS and PRINTF (the Toolkit's PFTEST).
 
 usage: benchmd.py
 """
@@ -71,6 +71,7 @@ BJOBS = [('PUTBYTE', 'PUT 4 KB, a byte at a time'), ('GETBYTE', 'GET them back')
          ('RENAME', 'Rename 30 files'), ('DELETE', 'Delete 30 files')]
 BPAIRS = [('dos2', 'dos25', 'Atari DOS 2.5'), ('mydos', 'mydos', 'MyDOS 4.53/4'),
           ('sdfs', 'sdx', 'SpartaDOS X 4.50')]
+BASIC_HEADING = '## From BASIC, against Atari DOS 2.5, MyDOS and SpartaDOS X'
 
 
 def basic_section():
@@ -79,7 +80,14 @@ def basic_section():
     if not path.exists():
         return []
     res = json.loads(path.read_text())
-    md = ['', '## From BASIC, against Atari DOS 2.5, MyDOS and SpartaDOS X', '',
+    required = [f'{system}-{fmt}-{timing}'
+                for timing in ('fs', 'drive')
+                for system, fmt in (('dos25', 'dos2'), ('eos', 'dos2'),
+                                    ('mydos', 'mydos'), ('eos', 'mydos'),
+                                    ('sdx', 'sdfs'), ('eos', 'sdfs'))]
+    if not all(all(res.get(name, {}).get(job) for job in JOBS) for name in required):
+        return []
+    md = ['', BASIC_HEADING, '',
           'The same Atari BASIC program, tests/bench/BENCH.BAS, on each DOS, with EOS',
           'beside it on the same kind of disk: an Atari DOS 2 disk (720 x 128) against',
           'DOS 2.5, a MyDOS disk (720 x 256) against MyDOS 4.53/4, an SDFS disk',
@@ -127,14 +135,23 @@ def basic_section():
 def main():
     res = json.loads((ROOT / 'build' / 'bench.json').read_text())
     SVG.mkdir(parents=True, exist_ok=True)
-    fs = {'sdx': res['sdx-fs'], 'sdfs': res['sdfs-fs'], 'eosfs': res['eosfs-fs']}
-    dr = {'sdx': res['sdx-drive'], 'sdfs': res['sdfs-drive'], 'eosfs': res['eosfs-drive']}
-    s_fs = [('sdx', 'SDX 4.50, SDFS'), ('sdfs', 'EOS, SDFS'), ('eosfs', 'EOS, EOSFS')]
-    s_dr = s_fs
+    required = ('sdx-fs', 'eosfs-fs', 'sdx-drive', 'eosfs-drive')
+    missing = [name for name in required if not all(res.get(name, {}).get(job) for job, _ in JOBS)]
+    if missing:
+        raise SystemExit('Missing successful benchmark runs: ' + ', '.join(missing))
+    fs = {'sdx': res['sdx-fs'], 'eosfs': res['eosfs-fs']}
+    dr = {'sdx': res['sdx-drive'], 'eosfs': res['eosfs-drive']}
+    s_fs = [('sdx', 'SDX 4.50, SDFS'), ('eosfs', 'EOS, EOSFS')]
+    legacy = all(res.get('sdfs-' + mode, {}).get(job)
+                 for mode in ('fs', 'drive') for job, _ in JOBS)
+    if legacy:
+        fs['sdfs'] = res['sdfs-fs']
+        dr['sdfs'] = res['sdfs-drive']
+        s_fs.insert(1, ('sdfs', 'EOS, SDFS (archived)'))
     bars(SVG / 'fs.svg', 'The DOS\'s own time (Altirra\'s standard drive, no rotation timing)',
          [(label, {k: fs[k].get(j) for k, _ in s_fs}) for j, label in JOBS], s_fs)
     bars(SVG / 'drive.svg', 'With a real drive\'s timing (US Doubler)',
-         [(label, {k: dr[k].get(j) for k, _ in s_dr}) for j, label in JOBS], s_dr)
+         [(label, {k: dr[k].get(j) for k, _ in s_fs}) for j, label in JOBS], s_fs)
 
     def table(d, series, best):
         md = ['| job | %s | %s vs SDX |' % (' | '.join(l for _, l in series), dict(series)[best]),
@@ -146,15 +163,15 @@ def main():
         return md
 
     md = ['# EOS benchmarks: EOSFS against SDX\'s SDFS', '',
-          'EOS on its own file system (EOSFS, docs/EOSFS.md) against SpartaDOS X 4.50 on',
-          'SDFS, with EOS on SDFS for reference. Each system runs the same jobs on the same',
-          'disk (720 KB, 2880 sectors of 256 bytes) in the same emulated machine (Altirra,',
-          'NTSC, a US Doubler drive). Times are frames (1/60 s) between two readings of',
+          'EOS on EOSFS and SpartaDOS X 4.50 on SDFS run the same workloads and file',
+          'payloads on disks with 2,880 sectors of 256 bytes. Altirra runs at NTSC',
+          'timing. Times are frames (1/60 s) between two readings of',
           'the frame counter (tests/eos/TCK.COM); shorter is faster. The charts show each',
           'time against SDX\'s for the same job. Made by `tools/bench.py` (the runs, to',
           'build/bench.json) and `tools/benchmd.py` (this page).', '',
           'The jobs:', '',
-          '- **Copy**: COPY of a 40 KB file to a new one (read and write).',
+          '- **Copy**: EOS CP or SDX COPY of a 40 KiB file to a new file on the same drive.',
+          '  The filesystems choose their own sector placement, which affects accurate-drive timings.',
           '- **DIR**: the listing of a directory of 60 files (to NUL:).',
           '- **Seek**: 120 seeks to positions spread over a 300 KB file, one byte read at',
           '  each (tests/eos/SKT.COM, with its loading): positioning inside a big file.',
@@ -176,7 +193,7 @@ def main():
            'and the serial transfers count, as on a real machine. Both systems ask the',
            'US Doubler for its Ultra Speed rate (`?`) and use it.', '',
            '![drive time](bench/drive.svg)', '']
-    md += table(dr, s_dr, 'eosfs')
+    md += table(dr, s_fs, 'eosfs')
 
     if 'eosfs-fs-320K' in res and 'eosfs-drive-320K' in res:
         md += ['', '## With extended memory: the second-level cache', '',
@@ -231,21 +248,27 @@ def main():
            'EOS (on EOSFS) against SDX in every job, with both timings, and PRINTF.', '',
            '![every benchmark](bench/summary.svg)', '',
            'All the runs, in frames (1/60 s; seconds in brackets):', '',
-           '| job | timing | SDX 4.50, SDFS | EOS, SDFS | EOS, EOSFS |', '|---|---|---|---|---|']
+           '| job | timing | %s |' % ' | '.join(label for _, label in s_fs),
+           '|---' * (len(s_fs) + 2) + '|']
     for tname, d in (('DOS only', fs), ('drive', dr)):
         for j, label in JOBS:
             md.append('| %s | %s | %s |' % (label, tname, ' | '.join(
                 ('%d (%.1f s)' % (d[k][j], d[k][j] / 60.0)) if d[k].get(j) else '-'
-                for k in ('sdx', 'sdfs', 'eosfs'))))
+                for k, _ in s_fs)))
     md += ['', 'The runs\' raw results are in build/bench.json (tools/bench.py).']
     md += ['', '## Why', '',
-           '- EOS does less work per sector: a larger cache (9 buffers), writes kept',
-           '  until a file is closed or the cache needs the buffer, and a directory',
-           '  read without per-entry overhead.',
+           '- CP requests a temporary 32 KiB buffer so a same-drive copy can read and',
+           '  write longer runs of sectors before switching between source and destination.',
+           '  It falls back to 16, 4 or 1 KiB, then 256 bytes when memory is tight.',
+           '- EOS keeps seven sector buffers in its primary cache and defers dirty',
+           '  writes until a file closes or the cache needs a buffer.',
            '- EOSFS keeps a file as extents (runs of sectors), so positioning is',
            '  arithmetic on the extent list instead of a walk through SDFS\'s sector maps.',
-           '- EOSFS directories have a name index: opening a file reads the index, then',
-           '  only the entries whose name hash matches, not the whole directory.',
+           '- EOSFS\'s 44-byte records make the 300-file directory span 52 sectors,',
+           '  against 28 sectors for SDFS\'s 23-byte records. Exact opens in large',
+           '  directories check near the previous match, then scan from the beginning',
+           '  if needed. A disk-command trace counted 56 EOS directory reads across',
+           '  the three nearby late opens, down from 150 before the hint; SDX read 82.',
            '- With a real drive, the disk\'s rotation and the serial transfers take most',
            '  of the time, so the differences are smaller.',
            '- EOS keeps a disk\'s cached sectors from one command to the next while the',
@@ -266,13 +289,12 @@ def main():
            '  call through the kernel and CIO for each 16 characters instead of one for',
            '  each character. DIR and other commands print through it as well.']
     slow = [label for j, label in JOBS
-            if dr['eosfs'].get(j, 0) > dr['sdx'].get(j, 1 << 30)]
+            if dr['eosfs'][j] > dr['sdx'][j] and fs['eosfs'][j] < fs['sdx'][j]]
     if slow:
         md += ['- Where EOS is slower than SDX with a real drive (%s), it is still faster'
                % ', '.join(s[0].lower() + s[1:] for s in slow),
-               '  in the DOS\'s own time, so the DOS\'s code is not the cause. What remains',
-               '  is the sectors it reads or writes, and in what order, against the disk\'s',
-               '  rotation. This is not worked out yet.']
+               '  with fast disk settings. Accurate timing includes sector access order',
+               '  and disk rotation.']
     md += basic_section()
     DOC.write_text('\n'.join(md) + '\n')
     print('wrote', DOC)

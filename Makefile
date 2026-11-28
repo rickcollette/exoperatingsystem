@@ -42,7 +42,8 @@ RELEASE_VERSION := $(strip $(file <$(VERSION_FILE)))
 
 .PHONY: help all eos eosfsboot eosfsboottest u1mb sic flash sidetest carttest maint mainttest handbook handbook-pdf u1mbtest u1mbemu ideplusemu ideplustest helpemu apttest atari800test tkx toolkit tktest eostest xbtest eostest-eosfs cartest fmttest mutineer quick eosall release release-dist clean
 .SECONDARY:
-all: eos u1mb sic flash toolkit maint
+all: eos u1mb ideplus sic flash toolkit maint
+.PHONY: ideplus
 
 help:
 	@printf '%s\n' \
@@ -50,6 +51,7 @@ help:
 		'  make                     Build all cartridge images, Toolkit and maintenance disk' \
 		'  make eos                 Build EOS.car, EOSFS boot loader and EOS test programs' \
 		'  make u1mb               Build the raw 320 KiB Ultimate1MB image' \
+		'  make ideplus            Build the IDE Plus ROM, IDEFLSH.COM and installer ATR' \
 		'  make sic                Build SIC! and SIC!+ cartridge images' \
 		'  make flash              Build SIDE, SIDE2, MyIDE II and SIDE3 flash images' \
 		'  make toolkit            Build Toolkit programs and build/EOSTK.atr' \
@@ -97,6 +99,7 @@ XD      := eos
 XB      := $(B)/eos
 UB      := $(B)/u1mb
 XBANKS  := boot lib fms cp dev ld lib2 eosx car
+FOREIGNBANKS := sdfs dos2
 # the CAR: device's commands (eos/carcmd), packed into the banks after the code
 CARCMDS := DIR DIRS APPEND BLOAD CAR CHKDSK CHVOL COMMAND COMP CON \
            DATE DEV DF DUMP FMT FORMAT KEY LESS MAN MAP MDUMP MEM TAR VIM \
@@ -228,8 +231,8 @@ $(XB)/car/CMP.COM: $(XB)/car/COMP.COM
 	@mkdir -p $(XB)/car
 	cp $< $@
 
-$(XCAR): $(patsubst %,$(XB)/%.bin,$(XBANKS)) $(CARFS) tools/mkcarx.py
-	$(PYTHON) tools/mkcarx.py $@ $(patsubst %,$(XB)/%.bin,$(XBANKS)) $(CARFS)
+$(XCAR): $(patsubst %,$(XB)/%.bin,$(XBANKS)) $(CARFS) $(patsubst %,$(XB)/%.bin,$(FOREIGNBANKS)) tools/mkcarx.py
+	$(PYTHON) tools/mkcarx.py $@ $(patsubst %,$(XB)/%.bin,$(XBANKS)) $(CARFS) $(patsubst %,$(XB)/%.bin,$(FOREIGNBANKS))
 
 # U1MB uses a different bank select register from AtariMax. Assemble the same
 # EOS source with its fixed-address SDX latch, then package 40 raw 8K banks.
@@ -248,8 +251,8 @@ $(UB)/ld.bin: $(UB)/symtab.icl
 $(UB)/carfs.bin: $(UB)/boot.bin $(CARALL) tools/mkcarfs.py
 	$(PYTHON) tools/mkcarfs.py $@ $(UB)/boot.bin 9 $(CARALL)
 
-$(U1MBROM): $(patsubst %,$(UB)/%.bin,$(XBANKS)) $(UB)/carfs.bin tools/mku1mb.py
-	$(PYTHON) tools/mku1mb.py $@ $(patsubst %,$(UB)/%.bin,$(XBANKS)) $(UB)/carfs.bin
+$(U1MBROM): $(patsubst %,$(UB)/%.bin,$(XBANKS)) $(UB)/carfs.bin $(patsubst %,$(UB)/%.bin,$(FOREIGNBANKS)) tools/mku1mb.py
+	$(PYTHON) tools/mku1mb.py $@ $(patsubst %,$(UB)/%.bin,$(XBANKS)) $(UB)/carfs.bin $(patsubst %,$(UB)/%.bin,$(FOREIGNBANKS))
 
 # SIC! (512 KiB) and SIC!+ (1024 KiB): the same EOS source with the bank
 # number written to $D500 (-D:SIC=1), each 8K bank in the upper half of a
@@ -274,10 +277,10 @@ $(SB)/ld.bin: $(SB)/symtab.icl
 $(SB)/carfs.bin: $(SB)/boot.bin $(CARALL) tools/mkcarfs.py
 	$(PYTHON) tools/mkcarfs.py $@ $(SB)/boot.bin 9 $(CARALL)
 
-$(SICCAR): $(patsubst %,$(SB)/%.bin,$(XBANKS)) $(SB)/carfs.bin tools/mksic.py
-	$(PYTHON) tools/mksic.py $@ 512 $(patsubst %,$(SB)/%.bin,$(XBANKS)) $(SB)/carfs.bin
-$(SICPCAR): $(patsubst %,$(SB)/%.bin,$(XBANKS)) $(SB)/carfs.bin tools/mksic.py
-	$(PYTHON) tools/mksic.py $@ 1024 $(patsubst %,$(SB)/%.bin,$(XBANKS)) $(SB)/carfs.bin
+$(SICCAR): $(patsubst %,$(SB)/%.bin,$(XBANKS)) $(SB)/carfs.bin $(patsubst %,$(SB)/%.bin,$(FOREIGNBANKS)) tools/mksic.py
+	$(PYTHON) tools/mksic.py $@ 512 $(patsubst %,$(SB)/%.bin,$(XBANKS)) $(SB)/carfs.bin $(patsubst %,$(SB)/%.bin,$(FOREIGNBANKS))
+$(SICPCAR): $(patsubst %,$(SB)/%.bin,$(XBANKS)) $(SB)/carfs.bin $(patsubst %,$(SB)/%.bin,$(FOREIGNBANKS)) tools/mksic.py
+	$(PYTHON) tools/mksic.py $@ 1024 $(patsubst %,$(SB)/%.bin,$(XBANKS)) $(SB)/carfs.bin $(patsubst %,$(SB)/%.bin,$(FOREIGNBANKS))
 
 # SIDE, SIDE2, MyIDE II, SIDE3: the same EOS source with each cartridge's
 # bank register (eos/equ.icl), packed into a raw flash image at the offset
@@ -287,6 +290,7 @@ FLASH_side   := -D:SIDE=1
 FLASH_side2  := -D:SIDE=2
 FLASH_myide2 := -D:MYIDE2=1
 FLASH_side3  := -D:SIDE3=1
+FLASH_ideplus := -D:IDEPLUS=1
 ROM_side     := EOS_SIDE.rom
 ROM_side2    := EOS_SIDE2.rom
 ROM_myide2   := EOS_MYIDE2.rom
@@ -303,18 +307,38 @@ $(B)/$(1)/symtab.icl: $(XD)/symbols.txt tools/mksymtab.py $(B)/$(1)/kernel.bin $
 $(B)/$(1)/ld.bin: $(B)/$(1)/symtab.icl
 $(B)/$(1)/carfs.bin: $(B)/$(1)/boot.bin $(CARALL) tools/mkcarfs.py
 	$(PYTHON) tools/mkcarfs.py $$@ $(B)/$(1)/boot.bin 9 $(CARALL)
-$(B)/$(ROM_$(1)): $(patsubst %,$(B)/$(1)/%.bin,$(XBANKS)) $(B)/$(1)/carfs.bin tools/mkflash.py
-	$(PYTHON) tools/mkflash.py $$@ $(1) $(patsubst %,$(B)/$(1)/%.bin,$(XBANKS)) $(B)/$(1)/carfs.bin
 endef
-$(foreach f,$(FLASHES),$(eval $(call flash_rules,$(f))))
+$(foreach f,$(FLASHES) ideplus,$(eval $(call flash_rules,$(f))))
+$(foreach f,eos u1mb sic $(FLASHES) ideplus,$(B)/$(f)/lib2.bin): $(XD)/carfiles/RUNEXT.CFG
+define flash_image_rule
+$(B)/$(ROM_$(1)): $(patsubst %,$(B)/$(1)/%.bin,$(XBANKS)) $(B)/$(1)/carfs.bin $(patsubst %,$(B)/$(1)/%.bin,$(FOREIGNBANKS)) tools/mkflash.py
+	$(PYTHON) tools/mkflash.py $$@ $(1) $(patsubst %,$(B)/$(1)/%.bin,$(XBANKS)) $(B)/$(1)/carfs.bin $(patsubst %,$(B)/$(1)/%.bin,$(FOREIGNBANKS))
+endef
+$(foreach f,$(FLASHES),$(eval $(call flash_image_rule,$(f))))
 FLASHROMS := $(foreach f,$(FLASHES),$(B)/$(ROM_$(f)))
 flash: $(FLASHROMS)
+
+# IDE Plus has a separate SDX chip. Five 64 KiB erase sectors hold EOS.
+IDEPLUSROM := $(B)/EOS_IDEPLUS.rom
+IDEPLUSFLSH := $(B)/etk/IDEFLSH.COM
+ideplus: $(IDEPLUSROM) $(B)/IDEFLSH.COM $(B)/EOSIDE.atr
+
+$(IDEPLUSROM): $(patsubst %,$(B)/ideplus/%.bin,$(XBANKS)) $(B)/ideplus/carfs.bin $(patsubst %,$(B)/ideplus/%.bin,$(FOREIGNBANKS)) tools/mku1mb.py
+	$(PYTHON) tools/mku1mb.py $@ --ideplus $(patsubst %,$(B)/ideplus/%.bin,$(XBANKS)) $(B)/ideplus/carfs.bin $(patsubst %,$(B)/ideplus/%.bin,$(FOREIGNBANKS))
+
+$(IDEPLUSFLSH): toolkit/U1MBFLSH.asm
+
+$(B)/IDEFLSH.COM: $(IDEPLUSFLSH)
+	cp $< $@
+
+$(B)/EOSIDE.atr: $(IDEPLUSROM) $(IDEPLUSFLSH) tools/mkideplus.py tools/atrtool.py
+	$(PYTHON) tools/mkideplus.py $@ $(IDEPLUSROM) $(IDEPLUSFLSH)
 
 # the EOS maintenance disk: the U1MB image, U1MBFLSH, U1MBCHK, APT, FORMAT
 # and tools, EOS's startup files without a RAM disk (tools/mkmaint.py)
 MAINT   := $(B)/EOSMAINT.atr
 maint: $(MAINT)
-$(MAINT): $(U1MBROM) $(XCAR) $(ETK) tools/mkmaint.py tools/emu.py \
+$(MAINT): $(U1MBROM) $(IDEPLUSROM) $(IDEPLUSFLSH) $(XCAR) $(ETK) $(wildcard toolkit/man/*.txt) tools/mkmaint.py tools/emu.py \
           tools/sdfs.py
 	$(PYTHON) tools/mkmaint.py $@
 mainttest: $(MAINT)
@@ -352,7 +376,7 @@ cartest: $(XCAR)
 resident-size: $(XB)/kernel.bin
 	$(PYTHON) tools/check_resident_size.py $(XB)/kernel.lab
 
-eostest-eosfs: resident-size $(XCAR) $(B)/EOSTK.atr
+eostest-eosfs: resident-size $(XCAR) $(B)/EOSTK.atr $(XB)/FCBAUX.COM $(XB)/BWRAW.COM $(XB)/ALIAS.COM
 	EOS_EOSFS=1 $(PYTHON) tools/prun.py -j $(JOBS) eos
 
 fmttest: $(XCAR)
@@ -373,7 +397,7 @@ quick: $(XCAR)
 eosall: $(XCAR)
 	$(PYTHON) tools/eosall.py
 
-eostest: $(XCAR) $(B)/EOSTK.atr
+eostest: $(XCAR) $(B)/EOSTK.atr $(XB)/FCBAUX.COM $(XB)/BWRAW.COM $(XB)/ALIAS.COM
 	$(PYTHON) tools/prun.py -j $(JOBS) eos
 
 # exBASIC programs (tests/exbasic) on EOS against SDX: the eostest cases
@@ -392,6 +416,7 @@ $(B)/etk/%.COM: toolkit/%.asm $(wildcard toolkit/*.icl)
 	@mkdir -p $(B)/etk
 	cd toolkit && $(MADS) $(notdir $<) $(MFLAGS) -i:$(abspath $(B)) \
 		-i:$(abspath $(XD)/carcmd) -o:$(abspath $@)
+$(B)/etk/IDEFLSH.COM: toolkit/U1MBFLSH.asm
 $(B)/etk/ED.COM: $(XD)/carcmd/ED.asm
 $(B)/etk/ARC.COM: $(XD)/carcmd/ARC.asm $(wildcard $(XD)/carcmd/ARC*.icl)
 $(B)/etk/XVER.COM: $(VERSION_ICL)
@@ -401,7 +426,8 @@ tktest: $(XCAR) $(ETK)
 tkx:
 	$(PYTHON) tools/tkunpack.py media/toolkit.atr $(B)
 
-RELEASE_FILES := EOS.car EOS_U1MB.rom EOS_SIC.car EOS_SICP.car EOS_SIDE.rom \
+RELEASE_FILES := EOS.car EOS_U1MB.rom EOS_IDEPLUS.rom EOSIDE.atr IDEFLSH.COM \
+                 EOS_SIC.car EOS_SICP.car EOS_SIDE.rom \
                  EOS_SIDE2.rom EOS_SIDE3.rom EOS_MYIDE2.rom EOSTK.atr \
                  EOSMAINT.atr EOS_HANDBOOK.pdf EOSFSBOOT.bin
 versioned_release_name = $(basename $(1))-$(RELEASE_VERSION)$(suffix $(1))

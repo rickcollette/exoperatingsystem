@@ -16,8 +16,10 @@
 ;   - then a cold start, into the new image.
 ; A failure stops with a message on the screen; the U1MB BIOS stays as it
 ; was, so its setup still starts after a reset.
-; Uses only SpartaDOS X calls (it also runs under SDX). Needs 20 free
-; extended banks (NBANKS): start the DOS without a RAM disk.
+; -D:IDEPLUS=1 builds IDEFLSH for the separate IDE Plus SDX flash chip.
+; IDE Plus stages 28 used banks in 14 extended banks and validates the
+; remaining 12 empty banks before erasing. U1MB stages all 40 in 20 banks.
+; Uses SpartaDOS X calls (also runs under SDX); start without a RAM disk.
 U_GETPAR smb 'U_GETPAR'
 FOPEN    smb 'FOPEN'
 FREAD    smb 'FREAD'
@@ -36,12 +38,20 @@ bytbuf   equ $0785
 memreix  equ $0787
 PORTB    equ $D301
 NMIEN    equ $D40E
-SDXREG   equ $D5E0             ; U1MB SDX bank (bits 0-5), bit 7: SDX off
 SAVMSC   equ $58
 COLDSV   equ $E477
 EOL      equ $9B
-NEB      equ 20                ; extended banks for the image (16 KiB each)
-NFB      equ 40                ; 8 KiB flash banks
+.ifdef IDEPLUS
+SDXREG   equ $D1FE
+NFB      equ 40
+NEB      equ 14               ; stage 28 banks; synthesize the empty 12
+.else
+SDXREG   equ $D5E0             ; U1MB SDX bank (bits 0-5), bit 7: SDX off
+NFB      equ 40
+NEB      equ NFB/2
+.endif
+IMGSIZE  equ NFB*$2000
+STAGED   equ NEB*2
 
 ptr      equ $80               ; flash address
 src      equ $82               ; extended memory / buffer address
@@ -52,11 +62,14 @@ cnt      equ $86               ; (3) polling time-out
 start   jsr U_GETPAR
         bne s1
         jmp usage
-s1      jsr u1det              ; an Ultimate 1MB?
+s1
+.ifndef IDEPLUS
+        jsr u1det              ; an Ultimate 1MB?
         bcc s2
         jsr PRINTF
         dta c'No Ultimate 1MB found',EOL,0
         rts
+.endif
 s2      lda p_prog_end+1         ; all of this program below the bank window
         cmp #$40
         bcc s3
@@ -90,15 +103,19 @@ s5      txa
         lda #0
         sta scan
         jsr FOPEN
-        lda dentry+3           ; exactly $050000 bytes (3 bytes, low first)
+        lda dentry+3           ; (3 bytes, low first)
         ora dentry+4
         bne badsize
         lda dentry+5
-        cmp #5
+        cmp #IMGSIZE/$10000
         beq rd0
 badsize jsr FCLOSE
         jsr PRINTF
+.ifdef IDEPLUS
         dta c'The image must be exactly 320 KiB',EOL,0
+.else
+        dta c'The image must be exactly 320 KiB',EOL,0
+.endif
         rts
 rd0     lda #0
         sta eb
@@ -115,10 +132,14 @@ rd2     lda p_buf              ; 1 KiB at a time
         sta bytbuf+1
         jsr FREAD
         lda bytbuf
-        bne short
+        beq rd_count
+        jmp short
+rd_count
         lda bytbuf+1
         cmp #4
-        bne short
+        beq rd_copy
+        jmp short
+rd_copy
         lda kb                 ; to $4000 + kb*1K in bank eb
         asl @
         asl @
@@ -157,9 +178,105 @@ rd3     lda (ptr),y
         inc eb
         lda eb
         cmp #NEB
-        bcc rd1
+        bcs rd_loaded
+        jmp rd1
+rd_loaded
+.ifdef IDEPLUS
+        ; The last 12 banks must be empty apart from the common reset tail.
+        ; Read and validate every byte, so a larger image is never truncated.
+        php
+        sei
+        lda PORTB
+        pha
+        lda pbtab
+        sta PORTB
+        ldx #15
+rd_tail lda $5FF0,x
+        sta tail,x
+        dex
+        bpl rd_tail
+        pla
+        sta PORTB
+        plp
+        lda #STAGED
+        sta fb
+rd_bank lda #0
+        sta kb
+rd_pad  lda p_buf
+        sta addpos
+        lda p_buf+1
+        sta addpos+1
+        lda #0
+        sta bytbuf
+        sta memreix
+        lda #4
+        sta bytbuf+1
+        jsr FREAD
+        lda bytbuf
+        beq rd_count2
+        jmp short
+rd_count2
+        lda bytbuf+1
+        cmp #4
+        beq rd_check
+        jmp short
+rd_check
+        lda p_buf
+        sta src
+        lda p_buf+1
+        sta src+1
+        lda kb
+        cmp #7
+        bne rd_four
+        ldx #3
+        bne rd_page
+rd_four ldx #4
+rd_page ldy #0
+rd_bytes lda (src),y
+        cmp #$FF
+        beq rd_next
+        jmp rd_bad
+rd_next iny
+        bne rd_bytes
+        inc src+1
+        dex
+        bne rd_page
+        lda kb
+        cmp #7
+        bne rd_more
+        ldy #0
+rd_last lda (src),y
+        cmp #$FF
+        beq rd_lastnext
+        jmp rd_bad
+rd_lastnext iny
+        cpy #$F0
+        bcc rd_last
+        ldx #15
+rd_cmp  lda buf+$3F0,x
+        cmp tail,x
+        bne rd_bad
+        dex
+        bpl rd_cmp
+rd_more inc kb
+        lda kb
+        cmp #8
+        bcs rd_nextbank
+        jmp rd_pad
+rd_nextbank
+        inc fb
+        lda fb
+        cmp #NFB
+        bcs rd_done
+        jmp rd_bank
+rd_done
+.endif
         jsr FCLOSE
         jmp chk
+.ifdef IDEPLUS
+rd_bad  jsr FCLOSE
+        jmp ck_bad2
+.endif
 short   jsr FCLOSE
         jsr PRINTF
         dta c'Read error',EOL,0
@@ -203,7 +320,7 @@ ck3     lda (src),y
         bpl ck3
         inc fb
         lda fb
-        cmp #NFB
+        cmp #STAGED
         bcc ck2
         pla
         sta PORTB
@@ -215,22 +332,42 @@ ck3     lda (src),y
         bcc ck_bad2
         cmp #$C0
         bcs ck_bad2
+.ifdef IDEPLUS
+        ldx #4                 ; LDA #BK_BOOT, STA $D1FE
+ck_latch lda tail,x
+        cmp slot_tail,x
+        bne ck_bad2
+        dex
+        bpl ck_latch
+.endif
         jmp ask
 ck_bad  pla
         sta PORTB
         plp
 ck_bad2 jsr PRINTF
+.ifdef IDEPLUS
+        dta c'Not an EOS IDE Plus SDX slot image',EOL,0
+.else
         dta c'Not an EOS U1MB slot image (bank tails differ)',EOL,0
+.endif
         rts
 
 ; ---- the question ------------------------------------------------------------
 ask     jsr PRINTF
+.ifdef IDEPLUS
+        dta c'IDE Plus 2.0 SDX flash: first 320 KiB',EOL
+        dta c'are erased and written. This replaces',EOL
+        dta c'SDX in the IDE Plus. Keep power on',EOL
+        dta c'until the computer restarts.',EOL
+        dta c'Write (Y/N)? ',0
+.else
         dta c'Ultimate 1MB SDX area $00000-$4FFFF',EOL
         dta c'(320 KiB) is erased and written. The',EOL
         dta c'U1MB BIOS, BASIC and OS ($50000-',EOL
         dta c'$7FFFF) are not touched. Do not reset',EOL
         dta c'or switch off until the computer',EOL
         dta c'restarts. Write (Y/N)? ',0
+.endif
         lda p_ans
         ldx p_ans+1
         ldy #8
@@ -289,6 +426,26 @@ fn1     lda #$FF
         ldy p_m_id+1
         jsr show
 
+.ifdef IDEPLUS
+        ; A device must actually switch the cartridge window at $D1FE.
+        lda #0
+        sta SDXREG
+        ldx #15
+ip_save lda $BFF0,x
+        sta normtail,x
+        dex
+        bpl ip_save
+        lda #$81
+        sta SDXREG
+        ldx #15
+ip_diff lda $BFF0,x
+        cmp normtail,x
+        bne ip_found
+        dex
+        bpl ip_diff
+        jmp unknown
+ip_found
+.endif
         lda #0                 ; the chip's ID, against what bank 0 holds
         sta SDXREG
         lda $A000
@@ -304,6 +461,37 @@ fn1     lda #$FF
         sta mid
         lda $A001
         sta did
+.ifdef IDEPLUS
+        ; Am29F040B can return its ID while individual sectors are locked.
+        ; In autoselect mode sector address + $0002 is 0 if writable, 1 if
+        ; protected. Check all five sectors before any erase command.
+        lda #0
+        sta protect
+        sta sect
+ip_check lda sect
+        asl @
+        asl @
+        asl @
+        sta SDXREG
+        lda $A002
+.ifdef IDEPLUS_TEST_LOCK
+        ; Test build only: model sector 2 reporting hardware protection.
+        ldx sect
+        cpx #2
+        bne ip_nextcheck
+        lda #1
+ip_nextcheck
+.endif
+        beq ip_next
+        lda #1
+        sta protect
+        bne ip_checked
+ip_next inc sect
+        lda sect
+        cmp #5
+        bcc ip_check
+ip_checked
+.endif
         jsr unlock             ; back to reading
         lda #$F0
         sta $B555
@@ -311,6 +499,10 @@ fn1     lda #$FF
         sta SDXREG
         lda #$F0
         sta $A000
+.ifdef IDEPLUS
+        lda protect
+        bne unknown
+.endif
         lda mid                ; no answer: the data itself came back
         cmp norm
         bne id1
@@ -339,7 +531,7 @@ unknown ldx p_m_unk
         ldy p_m_unk+1
         jmp halt
 
-; ---- erase: 5 sectors of 64 KiB or 80 of 4 KiB from $00000 --------------------
+; ---- erase: the image's sectors from $00000 ---------------------------------
 erase   ldx p_m_era
         ldy p_m_era+1
         jsr show
@@ -478,6 +670,10 @@ f_ver   ldx p_m_fver
 * fetch: page pg of flash bank fb from extended memory to pbuf (the OS ROM
 * stays off: the bank's PORTB value without bit 0)
 fetch   lda fb
+.ifdef IDEPLUS
+        cmp #STAGED
+        bcs fe_pad
+.endif
         lsr @
         tax
         lda pbtab,x
@@ -503,6 +699,24 @@ fe1     lda (src),y
         lda #$FE
         sta PORTB
         rts
+.ifdef IDEPLUS
+fe_pad  lda #$FE
+        sta PORTB
+        lda #$FF
+        ldy #0
+fe_fill sta pbuf,y
+        iny
+        bne fe_fill
+        lda pg
+        cmp #31
+        bne fe_done
+        ldy #15
+fe_tail lda tail,y
+        sta pbuf+$F0,y
+        dey
+        bpl fe_tail
+fe_done rts
+.endif
 
 * unlock: $5555 <- $AA, $2AAA <- $55 (banks 2 and 1); bank 2 stays selected
 * for the command byte at $B555
@@ -625,29 +839,45 @@ u1_no   sec
         rts
 
 usage   jsr PRINTF
+.ifdef IDEPLUS
+        dta c'Use: IDEFLSH [d:][path]EOSIDE.ROM',EOL
+        dta c'Replaces SDX in the IDE Plus 2.0.',EOL,0
+.else
         dta c'Use: U1MBFLSH [d:][path]EOS_U1MB.ROM',EOL
         dta c'Writes the 320 KiB image into the',EOL
         dta c'Ultimate 1MB SDX area, then restarts.',EOL,0
+.endif
         rts
 
 ; manufacturer, device, sector type (0: 64 KiB, 1: 4 KiB); 0 ends
 chips   dta $01,$A4,0          ; AMD Am29F040(B)
+.ifndef IDEPLUS
         dta $37,$86,0          ; AMIC A29040
         dta $AD,$40,0          ; Bright BM29F040
         dta $AD,$A4,0          ; Hynix HY29F040A
         dta $C2,$A4,0          ; Macronix MX29F040
         dta $BF,$B7,1          ; SST 39SF040
+.endif
         dta 0
-nsect   dta 5,80               ; sectors in $00000-$4FFFF
+nsect   dta IMGSIZE/$10000,IMGSIZE/$1000
 neb_v   dta NEB
+.ifdef IDEPLUS
+slot_tail dta $A9,0,$8D,$FE,$D1
+normtail :16 dta 0
+m_id    dta c'IDEFLSH: reading the SDX chip ID',0
+m_era   dta c'IDEFLSH: erasing $00000-$4FFFF',0
+m_bank  dta c'Writing bank 00 of 40',0
+m_rst   dta c'IDE Plus BIOS kept. Power cycle.',0
+.else
 m_id    dta c'U1MBFLSH: reading the flash chip ID',0
-m_unk   dta c'Unknown or protected flash: not written',0
 m_era   dta c'U1MBFLSH: erasing $00000-$4FFFF',0
 m_bank  dta c'Writing bank 00 of 40',0
+m_rst   dta c'U1MB BIOS kept. Press RESET.',0
+.endif
+m_unk   dta c'Unknown or protected flash: not written',0
 m_fera  dta c'ERASE FAILED: SDX area not usable',0
 m_fprg  dta c'WRITE FAILED: SDX area not usable',0
 m_fver  dta c'VERIFY FAILED: SDX area not usable',0
-m_rst   dta c'U1MB BIOS kept. Press RESET.',0
 nbanks  dta 0
 eb      dta 0
 kb      dta 0
@@ -657,6 +887,9 @@ idx     dta 0
 dat     dta 0
 sect    dta 0
 stype   dta 0
+.ifdef IDEPLUS
+protect dta 0
+.endif
 mid     dta 0
 did     dta 0
 t1      dta 0
@@ -666,8 +899,6 @@ tail    :16 dta 0
 pbtab   :NEB dta 0
 pbuf    :256 dta 0
 buf     :1024 dta 0
-prog_end
-
 p_ans     dta a(ans)
 p_buf     dta a(buf)
 p_m_bank  dta a(m_bank)
@@ -678,6 +909,7 @@ p_m_fver  dta a(m_fver)
 p_m_id    dta a(m_id)
 p_m_rst   dta a(m_rst)
 p_m_unk   dta a(m_unk)
+prog_end
 p_prog_end dta a(prog_end)
 
         blk update address

@@ -5,10 +5,9 @@
 * one by the check every BW-DOS command starts with) page 7 holds a BW-DOS
 * COMTAB whose vectors lead into EOS, and DOSVEC points at it ($0726).
 * Each way back into EOS (CIO D:, CRNAME, GETTD, SETTD, BW_FAIL, DOSVEC,
-* RESET) puts EOS's page 7 back meanwhile. EOS's page 7 waits at BW_SAVE,
-* the BW-DOS one at BW_IMG, both under the OS ROM.
+* RESET) puts EOS's page 7 back meanwhile. The inactive page is kept in
+* a single shadow at BW_SAVE under the OS ROM.
 
-BW_N    equ $C0                ; page 7 bytes swapped ($0700-$07BF)
 BW_BUFOFF equ $0730
 BW_DATER equ $0733
 BW_TIMER equ $0736
@@ -22,31 +21,31 @@ BW_DECIN equ $0720
 bw_enter jsr k_romoff
         ldx #0
 wbe1    lda bw_tpl,x
-        sta BW_IMG,x
+        sta BW_SAVE,x
         inx
         cpx #BW_N
         bne wbe1
         ldx #63                ; the command line and where the program's
 wbe2     lda COMTAB+CT_LBUF,x   ; parameters start
-        sta BW_IMG+BW_LBUF-$0700,x
+        sta BW_SAVE+BW_LBUF-$0700,x
         dex
         bpl wbe2
         lda COMTAB+CT_BUFOFF
-        sta BW_IMG+BW_BUFOFF-$0700
+        sta BW_SAVE+BW_BUFOFF-$0700
         lda CURDEV             ; "Dn:" for names without a drive
         and #$0F
         ora #'0'
-        sta BW_IMG+BW_CURDRV-$0700+1
+        sta BW_SAVE+BW_CURDRV-$0700+1
         lda k_wrtcmd
-        sta BW_IMG+$24
+        sta BW_SAVE+$24
         lda MEMLO
-        sta BW_IMG+$44
+        sta BW_SAVE+$44
         lda MEMLO+1
-        sta BW_IMG+$45
+        sta BW_SAVE+$45
         lda RUNAD
-        sta BW_IMG+$63
+        sta BW_SAVE+$63
         lda RUNAD+1
-        sta BW_IMG+$64
+        sta BW_SAVE+$64
         jsr k_romon
         jsr bw_in              ; ($07xx now BW-DOS's)
         ldx #33                ; D: through k_bwdh
@@ -139,42 +138,46 @@ wgo_call sta bw_a              ; EOS's entry (k_dhand)
 * the flags are kept.
 bw_out  php
         pha
-        txa
-        pha
-        jsr k_romoff
-        ldx #0
-wbo1    lda $0700,x
-        sta BW_IMG,x
-        lda BW_SAVE,x
-        sta $0700,x
-        inx
-        cpx #BW_N
-        bne wbo1
+        jsr bw_swap
         lda #<COMTAB_ADR
-        ldx #>COMTAB_ADR
-        jmp wbw_dv
+        sta DOSVEC
+        lda #>COMTAB_ADR
+        bne wbw_dv
 bw_in   php
         pha
-        txa
-        pha
-        jsr k_romoff
-        ldx #0
-wbi1    lda $0700,x
-        sta BW_SAVE,x
-        lda BW_IMG,x
-        sta $0700,x
-        inx
-        cpx #BW_N
-        bne wbi1
+        jsr bw_swap
         lda #<$0726
-        ldx #>$0726
-wbw_dv   sta DOSVEC
-        stx DOSVEC+1
+        sta DOSVEC
+        lda #>$0726
+wbw_dv  sta DOSVEC+1
         jsr k_romon
         pla
-        tax
-        pla
         plp
+        rts
+
+bw_swap txa
+        pha
+        tya
+        pha
+        jsr k_romoff
+        ldy #0
+wbs     ldx $0700,y            ; swap both halves per loop
+        lda BW_SAVE,y
+        sta $0700,y
+        txa
+        sta BW_SAVE,y
+        ldx $0700+BW_N/2,y
+        lda BW_SAVE+BW_N/2,y
+        sta $0700+BW_N/2,y
+        txa
+        sta BW_SAVE+BW_N/2,y
+        iny
+        cpy #BW_N/2
+        bne wbs
+        pla
+        tay
+        pla
+        tax
         rts
 
 * bw_crn: CRNAME: the next word of the command line (from BUFOFF; ended

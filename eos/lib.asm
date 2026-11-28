@@ -47,6 +47,8 @@ FILLEN  equ COMTAB+CT_FILLEN
         jmp renm               ; $A042 RENAME returning the status (CIO D:)
         jmp drvname            ; $A045 _DRVNAME: drive A's name to dv_nm
         jmp tolower            ; $A048 TOLOWER
+        jmp ge_cio             ; $A04B D: CIO filespec
+        jmp l_format           ; $A04E CIO XIO 254
 
 * ---- Native shell argument sidecar --------------------------------------
 * U_ARGC: A = number of words, including argv[0].
@@ -151,13 +153,13 @@ fmt1     lda LBUF,x
         dex
         bpl fmt1
         lda BUFOFF
-        sta lb_save+64
+        sta lb_ctrl
         lda FILE_P
-        sta lb_save+65
+        sta lb_ctrl+1
         lda FILE_P+1
-        sta lb_save+66
+        sta lb_ctrl+2
         lda FLAG
-        sta lb_save+67
+        sta lb_ctrl+3
         jsr k_romon
         ldx #0                 ; FORMAT [parameters]
 fmt2     lda ff_cmd,x
@@ -195,13 +197,13 @@ fmt5     lda lb_save,x
         sta LBUF,x
         dex
         bpl fmt5
-        lda lb_save+64
+        lda lb_ctrl
         sta BUFOFF
-        lda lb_save+65
+        lda lb_ctrl+1
         sta FILE_P
-        lda lb_save+66
+        lda lb_ctrl+2
         sta FILE_P+1
-        lda lb_save+67
+        lda lb_ctrl+3
         sta FLAG
         jsr k_romon
         lda #1
@@ -359,7 +361,7 @@ gr1     lda (fadr),y
 gr1e    lda #EOL
 gr1a    sta path,x
         cmp #EOL
-        beq gr2
+        jeq gr2
         iny
         inx
         cpx #127
@@ -370,6 +372,76 @@ gr1a    sta path,x
 ge_bad  lda #E_NODEV
         sec
         rts
+
+* Use the unit already decoded by CIO, with the same SWAP translation
+* as drvchar. Parse the caller's string with the legacy bound.
+ge_cio  ldx ICDNOZ
+        beq ge_bad
+        cpx #16
+        bcs ge_bad
+        lda COMTAB2+1,x
+        sta device
+        lda ICBALZ
+        sta FILE_P
+        sta fadr
+        lda ICBALZ+1
+        sta FILE_P+1
+        sta fadr+1
+        ldy #0                 ; SDX CIO D: without a unit uses CURDEV
+        lda (fadr),y           ; ICDNOZ is 1 for both D: and D1:
+        jsr toupper
+        cmp #'D'
+        bne gc_unit
+        iny
+        lda (fadr),y
+        cmp #':'
+        bne gc_unit
+        lda CURDEV
+        sta device
+gc_unit ldy #0
+gc_prefix lda (fadr),y
+        iny
+        cmp #':'
+        beq gc_limit
+        cpy #4
+        bcc gc_prefix
+        ldy #0
+gc_limit tya
+        clc
+        adc #64
+        cpx #10
+        bcc gc_bound
+        sbc #1                 ; 63 bytes for two-digit units
+gc_bound sta ge_renend
+        sty ge_start
+        ldx #0
+gc_copy cpy ge_renend
+        beq gc_end
+        lda (fadr),y
+        beq gc_end
+        cmp #EOL
+        beq gc_end
+        cmp #','
+        beq gc_done
+        cmp #'>'                ; SDX directory separators in CIO filespecs
+        beq gc_sep
+        cmp #BSLASH
+        bne gc_store
+gc_sep  lda #'/'
+gc_store
+        sta path,x
+        inx
+        iny
+        bne gc_copy
+gc_end  lda dn_dir
+        beq gc_done
+        lda #'/'
+        sta path,x
+        inx
+gc_done lda #0
+        sta dn_dir
+        lda #EOL
+        sta path,x
 gr2     sty ge_stop
         stx ge_end             ; the name starts after the last slash
         ldx #0
@@ -659,11 +731,111 @@ is_no   sec
 is_ret  rts
 
 * ---- FOPEN, FCLOSE, FREAD, FGETC ------------
-fopen   jsr u_gefina
+fopen   jsr alias_prepare
+        jsr u_gefina
+        lda #0
+        sta fs_compat
+        lda mode
+        and #$0F
+        cmp #$04
+        bne fo_strict
+        lda #1
+        sta fs_compat
+fo_strict
         ldy #9                 ; kd_open
         jsr jkernel
+        bpl fo_result
+        cmp #170               ; only retry a genuine name miss
+        bne fo_result
+        lda fs_alias
+        beq fo_notfound
+        lda mode
+        and #$0F
+        cmp #$04               ; writes never reinterpret an EOSFS name
+        bne fo_notfound
+        lda FILE_P
+        sta fs_alias_orig
+        lda FILE_P+1
+        sta fs_alias_orig+1
+        jsr alias_copy
+        lda #<path
+        sta FILE_P
+        lda #>path
+        sta FILE_P+1
+        jsr gefina
+        bcs fo_alias_error
+        ldy #9
+        jsr jkernel
+        jmp fo_alias_restore
+fo_alias_error
+        lda #170
+fo_alias_restore
+        pha
+        lda fs_alias_orig
+        sta FILE_P
+        lda fs_alias_orig+1
+        sta FILE_P+1
+        pla
+        jmp fo_result
+fo_notfound lda #170
+fo_result
+        pha
+        lda #0
+        sta fs_compat
+        pla
         jmi failfp
         rts
+
+* Notice legacy separators before the exact open. Only after a miss do we
+* copy the normalized spec into page 6's existing path buffer. This saves a
+* second 128-byte resident buffer and preserves literal EOSFS names.
+alias_prepare lda #0
+        sta fs_alias
+        lda FILE_P
+        sta fadr
+        lda FILE_P+1
+        sta fadr+1
+        ldy #0
+ap_scan lda (fadr),y
+        beq ap_found
+        cmp #EOL
+        beq ap_found
+        cmp #'>'
+        beq ap_yes
+        cmp #BSLASH
+        beq ap_yes
+        iny
+        cpy #127
+        bcc ap_scan
+        rts
+ap_yes  lda #1
+        sta fs_alias
+ap_found rts
+
+* Copy the caller's spec to path, replacing legacy separators. gefina then
+* parses in place; it only copies to the same or an earlier byte.
+alias_copy lda FILE_P
+        sta fadr
+        lda FILE_P+1
+        sta fadr+1
+        ldy #0
+ap_loop lda (fadr),y
+        cmp #'>'
+        beq ap_sep
+        cmp #BSLASH
+        bne ap_store
+ap_sep  lda #'/'
+ap_store sta path,y
+        lda (fadr),y
+        beq ap_done
+        cmp #EOL
+        beq ap_done
+        iny
+        cpy #127
+        bcc ap_loop
+        lda #EOL
+        sta path,y
+ap_done rts
 
 fclose  ldy #7                 ; kd_close
         jsr jkernel
@@ -885,19 +1057,22 @@ gp_e
 rendir  lda #$08
         sta scan
 rename  jsr u_gefina
+        lda #0
+        sta ge_renend
         jsr rn0
         jmi failfp
         rts
-* renm: RENAME with the status in A (N=1 an error) instead of failing
-renm    jsr gefina
-        bcc rn0
-        ora #0
-        rts
+* renm: CIO RENAME after ge_cio, returning status in A instead of failing.
+renm
 rn0     lda FILE_P             ; the new name follows the first one
         sta fadr
         lda FILE_P+1
         sta fadr+1
         ldy ge_stop
+        lda ge_renend
+        beq rn1
+        cpy ge_renend
+        beq rn_bad
 rn1     lda (fadr),y
         cmp #','
         bne rn3
@@ -908,7 +1083,12 @@ rn4     sta x_name,x
         dex
         bpl rn4
         ldx #0
-rn5     lda (fadr),y
+rn5     cpy ge_renend
+        bne rn_load
+        lda ge_renend
+        bne rn_end
+rn_load lda (fadr),y
+        beq rn_end
         cmp #EOL
         beq rn_end
         cmp #','
@@ -923,20 +1103,9 @@ rn_end  lda #0
         sta x_name,x
         cpx #0
         beq rn_bad
-        ldy #0
-rn_ck   lda x_name,y
-        cmp #'?'
-        beq rn_wild
-        cmp #'*'
-        beq rn_wild
-        iny
-        cpy #EOS_NAME_MAX
-        bcc rn_ck
         ldy #11                ; kd_rename
         jmp jkernel
 rn_bad  lda #165               ; Bad filename (N=1)
-        rts
-rn_wild lda #163               ; Illegal wildcard in name
         rts
 
 * ---- PUTC: a character to standard output (COMTAB+6); keeps A, X, Y and
@@ -1329,7 +1498,8 @@ mt_ok   lda ma_t
         lda fadr               ; MEMLO: as EOS set it
         cmp #<MEMLO
         bne mt_r
-        jsr k_ownml
+        jsr farcall
+        dta b(BK_LD),a(LD_OWNML)
 mt_r    clc
         rts
 
@@ -1490,7 +1660,7 @@ gk_get  lda KEYBDV+5
 * or not); DIV_32 leaves the remainder and the divisor both shifted left
 * until the divisor's bit 31 is set, and returns C=1 only for a divisor 0
 * (result 0).
-mul_32  jsr md_get
+mul_32  jsr md_enter
         ldy #32
 mu1     lsr md_b+3
         ror md_b+2
@@ -1521,6 +1691,8 @@ mu2     asl md_a
 mu3     sta COMTAB+$FF,x
         dex
         bpl mu3
+        jsr md_put
+        jmp md_leave
 md_put  ldx #3
         ldy #0
 mp1     lda md_r,x
@@ -1530,7 +1702,7 @@ mp1     lda md_r,x
         bpl mp1
         clc
         rts
-div_32  jsr md_get
+div_32  jsr md_enter
         lda md_b               ; dividing by 0: C=1, result 0
         ora md_b+1
         ora md_b+2
@@ -1538,7 +1710,7 @@ div_32  jsr md_get
         bne dv0
         jsr md_put
         sec
-        rts
+        jmp md_leave
 dv0     ldy #32
 dv1     asl md_a               ; quotient bits come in at the right
         rol md_a+1
@@ -1588,7 +1760,19 @@ dv7     lda md_r,x             ; the operands as they are left
         iny
         dex
         bpl dv7
-        jmp md_put
+        jsr md_put
+md_leave php
+        pha
+        lda md_pb
+        sta PORTB
+        pla
+        plp
+        rts
+md_enter lda PORTB
+        tax
+        and #$FE
+        sta PORTB
+        stx md_pb              ; independent of the caller's k_romoff state
 md_get  ldx #3
         ldy #0
 md1     lda COMTAB+$FF,y
@@ -2299,7 +2483,8 @@ cr1     lda LBUF,y
         bne cr3
 cr2     iny
         bne cr1
-cr3     ldx #0                 ; the parameter to ge_rawp
+cr3     sty ge_start
+        ldx #0
 cr4     lda LBUF,y
         cmp #' '
         beq cr5
@@ -2307,7 +2492,6 @@ cr4     lda LBUF,y
         beq cr5
         cmp #EOL
         beq cr5
-        sta ge_rawp,x
         iny
         inx
         cpx #26
@@ -2316,14 +2500,18 @@ cr5     cmp #','
         bne cr6
         iny
 cr6     sty BUFOFF
-        lda #EOL
-        sta ge_rawp,x
-        lda #<ge_rawp          ; a device before a colon?
+        stx ge_stop            ; length of the bounded token
+        clc
+        lda #<LBUF
+        adc ge_start
         sta fadr
-        lda #>ge_rawp
+        lda #>LBUF
+        adc #0
         sta fadr+1
         ldy #0
-cr7     lda ge_rawp,y
+cr7     cpy ge_stop
+        beq cr_cur
+        lda (fadr),y
         jsr isalnum
         bcs cr8
         iny
@@ -2395,14 +2583,16 @@ cr_put  sta COMFNAM,x
         ldy ga_y               ; the rest after the colon
         iny
         stx ga_n
-cr11    lda ge_rawp,y
+cr11    cpy ge_stop
+        bcs cr_eol
+        lda (fadr),y
         sta COMFNAM,x
-        cmp #EOL
-        beq cr12
         iny
         inx
         bne cr11
-cr12    stx FILLEN
+cr_eol  lda #EOL
+        sta COMFNAM,x
+        stx FILLEN
         cpx ga_n               ; Z=1: nothing after the device
         rts
 

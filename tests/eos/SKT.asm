@@ -47,6 +47,9 @@ s1      lda pos                ; seek
         lda #1
         sta bytbuf
         jsr FREAD
+        lda bytbuf
+        cmp #1
+        bne s_fail
         clc                    ; the next position, round the file
         lda pos
         adc #ST0
@@ -74,10 +77,14 @@ s1      lda pos                ; seek
         sbc #SZ2
         sta pos+2
 s2      dec n
-        bne s1
+        jne s1
         jsr FCLOSE
         jsr PRINTF
         dta c'done',EOL,0
+        rts
+s_fail  jsr FCLOSE
+        jsr PRINTF
+        dta c'seek did not return a byte',EOL,0
         rts
 
 fna     dta a(fname)

@@ -39,8 +39,10 @@ free_x  lda tr_m
 fx0     lda #0
         sta xs_j
 fx1     ldy fs_drv
+        lda dv_geom,y
+        tay
         lda xs_j
-        cmp dv_ments,y
+        cmp extent_slots,y
         bcs fx_next
         lda tr_m
         sta fs_sec
@@ -139,8 +141,10 @@ tx1     lda tr_m               ; each list sector
 tx1a    lda #0
         sta xs_j
 tx2     ldy fs_drv
+        lda dv_geom,y
+        tay
         lda xs_j
-        cmp dv_ments,y
+        cmp extent_slots,y
         jcs tx_nx
         lda tr_m
         sta fs_sec

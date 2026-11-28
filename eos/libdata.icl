@@ -7,8 +7,8 @@ ge_start .ds 1                 ; input offset after an optional device
 ge_n    .ds 1
 ge_dv   .ds 1
 ge_u    .ds 1
-ge_rawp .ds 27                 ; _CRUNCH's bounded temporary parameter
 ge_stop .ds 1                  ; where the specification ended
+ge_renend .ds 1                ; exclusive CIO rename bound, 0 for library RENAME
 fs_fn   .ds 1
 fg_y    .ds 1                  ; FGETC
 fg_b    .ds 1
@@ -22,9 +22,7 @@ pc_save .ds 5
 NIZ     equ 5                  ; S_ADDIZ: reset routines
 iz_n    .ds 1
 os_vs   .ds 6                  ; the OS's serial interrupt vectors (cold start)
-kv_vs   .ds 6                  ; k_siov: a program's meanwhile, its POKMSK, SSKCTL
-kv_pm   .ds 1
-kv_sk   .ds 1
+kv_p    .ds 1                  ; processor status from SIOV during restoration
 fd_nf   .ds 1                  ; FDOPEN: bit 7 errors returned (D: mode 6)
 dn_dir  .ds 1                  ; D: open: BW-DOS's 4+32 (a directory, raw)
 bw_on   .ds 1                  ; bit 7: a BW-DOS program runs (bw.icl)
@@ -81,10 +79,6 @@ fs_y    .ds 1
 gk_a    .ds 1                  ; U_GETKEY
 xr_a    .ds 1                  ; XRWMEM
 xr_x    .ds 1
-md_a    .ds 4                  ; MUL_32, DIV_32 (little endian)
-md_b    .ds 4
-md_r    .ds 4
-md_t    .ds 4
 pf_vfid .ds 1                  ; VPRINTF: file_id to restore
 pf_a    .ds 1                  ; PRINTF
 pf_x    .ds 1
@@ -118,7 +112,6 @@ gn_d    .ds 1
 gn_t    .ds 4
 sl_n    .ds 1                  ; U_SLASH
 uf_err  .ds 1                  ; U_FAIL
-uf_sp   .ds 1
 uf_x    .ds 1
 uf_t    .ds 1                  ; the trap that catches the error
 uf_buf  .ds 40                 ; ERR_GMSG
@@ -168,6 +161,7 @@ dk_on   .ds 1                  ; $80: DOSKEY.SYS loaded
 dk_x    .ds 1                  ; $80: /X
 dk_na   .ds 1                  ; $80: an aliases file given
 dk_h    .ds 2                  ; the history
+dk_hpb  .ds 1                  ; PORTB for the L2 history, 0 for main RAM
 dk_hn   .ds 1                  ; its next line
 dk_hw   .ds 1                  ; its oldest
 dk_hi   .ds 1                  ; the line shown
@@ -178,6 +172,7 @@ dk_cur  .ds 1
 dk_t    .ds 1
 dk_pend .ds 1                  ; $80: & parts left in dk_rest
 dk_rp   .ds 1
+dk_flags .ds 1                 ; proposed DOSKEY flags until aliases load
 rx_on   .ds 1                  ; $80: RUNEXT.SYS loaded
 rx_buf  .ds 2                  ; its configuration
 rx_q    .ds 2
@@ -230,7 +225,8 @@ cp_nm   .ds 10                 ; a variable's name, EOL ended
 NLEVEL  equ 4                  ; programs loaded inside programs
 NBLK    equ 16                 ; relocatable blocks per program
 ld_fid  .ds 1                  ; the file being loaded
-ld_buf  .ds 128                ; read buffer
+LD_BUFSIZE equ 64              ; loader read buffer size
+ld_buf  .ds LD_BUFSIZE
 ld_bpos .ds 1
 ld_blen .ds 1
 ld_eof  .ds 1
@@ -240,9 +236,9 @@ ld_end  .ds 2
 ld_len  .ds 2
 ld_num  .ds 1
 ld_ctl  .ds 1
-ld_mx   .ds NBLK               ; memory index of each block (0 main)
 ld_rx   .ds NLEVEL             ; each level's EXTENDED while it runs
 ld_xnew .ds 1                  ; not 0: a block went to a bank already
+ld_cio  .ds 1                  ; XIO 40: parse the caller's CIO filespec
 ld_off  .ds 2
 ld_val  .ds 2                  ; fix-up value, symbol address
 ld_name .ds 8                  ; symbol name
@@ -253,10 +249,6 @@ ld_run  .ds 1                  ; $FF once ld_first is set
 ld_err  .ds 1
 ld_cflag .ds 1                 ; fix-ups: not 0 when counted
 gb_x    .ds 1
-ld_ldlo .ds NBLK               ; load address of each block
-ld_ldhi .ds NBLK
-ld_bslo .ds NBLK               ; base (load address - offset field)
-ld_bshi .ds NBLK
 ld_xbn  .ds NLEVEL             ; NBANKS and MALLOC $04's state of each level
 ld_xbc  .ds NLEVEL
 ld_xbl  .ds NLEVEL
@@ -272,9 +264,11 @@ ld_shi  .ds NLEVEL
 ld_trap .ds NLEVEL             ; traps set when the level began
 
 * CIO D: handler (dev.asm)
+fs_compat .ds 1                ; program read: exact, then unique case fold
+fs_alias .ds 1                 ; legacy > or backslash filespec was prepared
+fs_alias_orig .ds 2           ; caller's FILE_P during an alias retry
 dc_x    .ds 1
 dc_b    .ds 1
-dir_name .ds EOS_NAME_SIZE     ; kd_first: the directory's NUL-ended name
 ke_sa   .ds 1                  ; e_wrap's saved registers
 ke_sx   .ds 1
 ke_sy   .ds 1
@@ -291,7 +285,6 @@ ck_v    .ds 6
 dc_dir  .ds 1
 dc_st   .ds 1
 zs_v    .ds 8                  ; the caller's page 0 (dev.asm zsave)
-dc_name .ds 68                 ; Dn: and the name given to CIO
 l2_pb   .ds 1                  ; the second-level cache's bank (PORTB, ROM off; 0 none)
 .ifdef IDE
 ide_ok  .ds 1                  ; $FF: the CompactFlash card answered (ide.icl)

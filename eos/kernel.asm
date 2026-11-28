@@ -40,8 +40,8 @@
         dta a(k_rts)           ; $07E9
         jmp k_jfsym            ; $07EB jfsymbol
         jmp k_rts              ; $07EE
-        jmp setme              ; $07F1 V_setme
-        jmp popme              ; $07F4 V_popme
+        jmp k_setme            ; $07F1 V_setme
+        jmp k_popme            ; $07F4 V_popme
         jmp k_setmx            ; $07F7 memory index A in, the last one out
         jmp k_rts              ; $07FA
         jmp k_rts              ; $07FD
@@ -297,9 +297,6 @@ kd_clk  jsr farcall
         dta b(BK_DEV),a(CARTLO+$1B)
         rts
 
-k_nofunc lda #146              ; function not implemented
-        rts
-
 * k_trap: U_FAIL into a trap (U_SFAIL): the trap's bank in A, then its
 * handler (ke_adr) with the error code in A and N=1
 k_trap  jsr setbank
@@ -312,25 +309,8 @@ k_misc  jsr farcall
         rts
 
 
-setme   jmp k_setme            ; V_setme / V_popme: after COMTAB
-popme   jmp k_popme
-
-* read a command line from E: into the 128 contiguous COMTAB line bytes;
-* returns the CIO status in Y
-* (tools/eos_test.py breaks here: the prompt is on the screen)
 k_prompt rts                    ; command prompt ready (stable test/debug hook)
-k_getline ldx #0
-        lda #C_GETR
-        sta IOCB0+ICCOM
-        lda #<(COMTAB+CT_LBUF)
-        sta IOCB0+ICBAL
-        lda #>(COMTAB+CT_LBUF)
-        sta IOCB0+ICBAH
-        lda #128
-        sta IOCB0+ICBLL
-        lda #0
-        sta IOCB0+ICBLH
-        jmp CIOV
+k_getline jmp CP_GETLINE        ; also a debug hook; the CP bank is mapped
 
 * DOSINI: the cartridge run vector does the reset work
 * DOSINI: at a reset, before the resident programs that chained to it put
@@ -358,6 +338,26 @@ k_cp    lda PORTB
 k_coldn lda #CARTOFF
         jsr setbank
         jmp COLDSV
+
+* jfsymbol ($07EB): copy the caller's eight-byte name before switching banks.
+* Found: Z=0, AX = its address, Y = memory index. Else Z=1.
+k_jfsym sta fadr
+        stx fadr+1
+        ldy #7
+kj1     lda (fadr),y
+        sta ld_name,y
+        dey
+        bpl kj1
+        jsr farcall
+        dta b(BK_LD),a(LD_LOOKUP)
+        bcs kj_no
+        lda ld_val
+        ldx ld_val+1
+        ldy #0
+        cpy #1                 ; Z=0
+        rts
+kj_no   lda #0
+        rts
 
 kcode_end equ *
         ert kcode_end>COMTAB_ADR-$30
@@ -438,47 +438,6 @@ PUT_V   dta a(0)               ; vectored output: FPUTC to handle 100
 SYMBOL  dta a(0)               ; RAM symbol list (newest first), then the ROM table
         :12 dta b(0)           ; +2 name, +$0A level, +$0B address (S_LOOKUP ...)
 
-* jfsymbol ($07EB): AX = the space padded name;
-* found: Z=0, AX = its address, Y = memory index. Else Z=1.
-k_jfsym sta fadr
-        stx fadr+1
-        ldy #7
-kj1     lda (fadr),y
-        sta ld_name,y
-        dey
-        bpl kj1
-        jsr farcall
-        dta b(BK_LD),a(LD_LOOKUP)
-        bcs kj_no
-        lda ld_val
-        ldx ld_val+1
-        ldy #0
-        cpy #1                 ; Z=0
-        rts
-kj_no   lda #0
-        rts
-
-* kd_initz for every installed device (cold and warm start)
-k_initz ldx #0
-ki1     stx ki_x
-        txa                    ; X = 2 * device number
-        asl @
-        asl @
-        asl @
-        ora #1
-        sta device
-        lda dev_vector+1,x
-        beq ki2
-        ldy #8
-        jsr jkernel
-ki2     ldx ki_x
-        inx
-        inx
-        cpx #16
-        bcc ki1
-        rts
-ki_x    dta b(0)
-
 * T_: memory index to register value, as on a 64K
 * SDX: +0 Axlon, +4 PORTB for indices 0-3 (2: the RAM under the OS ROM),
 * +8 PORTB bank bits for indices 4 and up
@@ -507,55 +466,23 @@ k_setme php
         plp
         rts
 * k_rt8: register X of the R-Time 8 cartridge ($D5B8: two reads to resync,
-* the register number, then its two BCD digits): A = the value, C=1 when
-* the digits are not BCD (no clock). The AtariMax cartridge's control area
-* is there too: its bank is selected again afterwards. Keeps Y.
+* the register number, then its two BCD digits): A = tens, X = units.
+* The AtariMax cartridge's control area is there too: its bank is selected
+* again afterwards. Keeps Y.
 k_rt8   lda RT8
         lda RT8
         stx RT8
         lda RT8
         and #$0F
-        sta kr_h
+        pha
         lda RT8
         and #$0F
-        sta kr_l
+        tax
         lda curbank
         jsr setbank
-        lda kr_h
-        cmp #10
-        bcs kr8_no
-        asl @                  ; tens * 10 + units
-        sta kr_t
-        asl @
-        asl @
-        adc kr_t
-        adc kr_l
-        ldx kr_l
-        cpx #10
-        rts                    ; C=1 when the units are not BCD
-kr8_no  rts
-kr_h    dta 0
-kr_l    dta 0
-kr_t    dta 0
-RT8     equ $D5B8
-
-* k_ownml: MEMLO as EOS itself set it for the running program (the loader,
-* MALLOC): when the program ends with MEMLO elsewhere, the program set
-* MEMLO itself (an old style resident driver) and it stays, as on SDX.
-* Keeps A, X, Y.
-k_ownml pha
-        txa
-        pha
-        ldx SYSLEVEL
-        beq ko1
-        lda MEMLO
-        sta ld_owl-1,x
-        lda MEMLO+1
-        sta ld_owh-1,x
-ko1     pla
-        tax
         pla
         rts
+RT8     equ $D5B8
 
 
 * ---- BW-DOS programs (lib2 bank, bw.icl) ------------------------------------
@@ -634,32 +561,38 @@ k_siov  lda PORTB
         sta PORTB
         ldx #5
 kv1     lda VSERIN,x
-        sta kv_vs,x
+        pha
         lda os_vs,x
         sta VSERIN,x
         dex
         bpl kv1
         lda POKMSK
-        sta kv_pm
+        pha
         lda SSKCTL
-        sta kv_sk
+        pha
         jsr SIOV
         php
         sei
-        ldx #5
-kv2     lda kv_vs,x
-        sta VSERIN,x
-        dex
-        bpl kv2
-        lda kv_pm
-        sta POKMSK
-        sta IRQEN
-        lda kv_sk
+        pla
+        sta kv_p
+        pla
         sta SSKCTL
         sta SKCTL
-        plp
+        pla
+        sta POKMSK
+        ldx #0
+kv2     pla
+        sta VSERIN,x
+        inx
+        cpx #6
+        bcc kv2
+        lda POKMSK
+        sta IRQEN
         pla
         sta PORTB
+        lda kv_p
+        pha
+        plp
         tya
         rts
 
@@ -778,12 +711,6 @@ k_basic lda #CARTOFF
         sta PORTB
         lda #0
         sta BASICF
-        ldx #$FF
-        txs
-        lda #>(kb_run-1)
-        pha
-        lda #<(kb_run-1)
-        pha
         jmp ($BFFE)
 kb_run  jmp ($BFFA)
 
@@ -1018,6 +945,10 @@ kt_bank pha                    ; T_+8: the bank bits for index / 4
         asl @
         asl @
         ora T_+8-1,x
+.ifdef IDEPLUS
+        ora #$02               ; BASIC ROM has priority over the PBI SDX window.
+                               ; The bank probe detects any resulting aliases.
+.endif
         rts
 
 * k_setmx ($07F7, not in the Programming Guide; CON.SYS copies itself to
@@ -1230,6 +1161,7 @@ kend    equ *
 * ---- uninitialised data (not in the image) ----------------------------
         icl 'fms_sbuf.icl'
         icl 'libdata.icl'
+        icl 'foreign_data.icl'
 
 k_memlo equ *
         ert k_memlo>$1802      ; (Mutineer: RHND850 below REMMS at $1E00)
@@ -1237,17 +1169,30 @@ k_memlo equ *
         ert <ke_adr=$FF        ; 6502 would take the high byte from $xx00)
 
 * the FMS's data under the OS ROM, after ENVBUF and CMDNAME
-        org $C280                ; $C200-$C27F is the shell argv byte buffer
+        org CP_ARGBUF+128
         icl 'fmsdata.icl'
 bk_szl  .ds 16                 ; jblock_io: each unit's sector size (bm_set)
 bk_szh  .ds 16
-lb_save .ds 68                 ; FORMAT, BUILDDIR: the caller's LBUF, BUFOFF,
-                               ; FILE_P, FLAG meanwhile
+lb_save equ $CFC0              ; FORMAT/BUILDDIR: caller's 64 legacy line bytes
+lb_ctrl equ $C1EE              ; BUFOFF, FILE_P (word), FLAG
+        ert fs_header+FS_HDR_LEN>lb_ctrl
+        ert lb_ctrl+4>CP_ARGBUF
 hs_off  .ds 1                  ; $80: DEVICE SIO /A or /C, the OS's SIO only
 hs_ref  .ds 1                  ; SIOSET REFRESH (128: a unit that fails is asked again)
 hs_tab  .ds 16                 ; high speed SIO (dev.asm hs.icl): each unit's
                                ; POKEY divisor, 0 not asked yet, $80 none,
                                ; $81 NORMAL; hs_tab+0: SIOSET WAITACK
 CP_CONDBUF .ds 128             ; shell &&/|| continuation, EOL ended
+dir_name .ds EOS_NAME_SIZE     ; kd_first: directory name for the listing header
+md_pb   .ds 1                  ; entry PORTB during the 32-bit arithmetic calls
+md_a    .ds 4                  ; little-endian arithmetic scratch
+md_b    .ds 4
+md_r    .ds 4
+md_t    .ds 4
+ld_mx   .ds NBLK               ; relocation block memory indices and addresses
+ld_ldlo .ds NBLK
+ld_ldhi .ds NBLK
+ld_bslo .ds NBLK
+ld_bshi .ds NBLK
 fms_end equ *
         ert fms_end>BF_DAT2

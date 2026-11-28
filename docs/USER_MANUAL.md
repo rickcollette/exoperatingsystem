@@ -3,9 +3,9 @@
 EOS (Extendable Operating System) is a small Linux-like environment for Atari
 8-bit computers. It retains enough of the documented SDX program ABI to run
 many existing relocatable programs, but its shell and native filesystem have
-EOS semantics. Its resident disk filesystem is EOSFS v2;
-foreign disk formats are handled by transient Toolkit utilities so their
-parsers and state do not consume kernel memory.
+EOS semantics. Its native disk filesystem is EOSFS v2. The resident DSK:
+driver also mounts SDFS, Atari DOS 2 and MyDOS volumes through separate
+cartridge banks for ordinary file operations.
 
 This manual covers getting started, configuring and operating EOS, using the
 full command set, and programming for EOS. Build and code maintenance
@@ -50,8 +50,9 @@ on through `O:` for D15, except for a letter that names a CIO device. When a
 handler for the letter is installed (the OS has C: E: K: P: S:, others come
 with drivers: R:, H:, N: ...), the letter is that device, never a drive:
 
-- `D:` is always D1:, as in programs that open `D:` through CIO (`DIR D:`,
-  `TYPE D:FILE.TXT`), whatever the current drive.
+- `D:` in EOS shell commands (`DIR D:`, `TYPE D:FILE.TXT`) names D1:.
+  A program opening `D:` through CIO uses the current drive; `D1:` remains
+  an explicit drive 1 reference.
 - `E:` is the screen (CON:), `P:` the printer (PRN:).
 - Other CIO letters (`C:`, `K:`, `S:`, `R:` ...) answer 130 (Nonexistent
   device): EOS's commands reach only its own devices.
@@ -78,12 +79,13 @@ cp D1:/notes.txt D2:/notes.txt
 
 The command line keeps the four most recent commands. Up and Down move through
 that history; Left and Right move the cursor, and TAB completes filenames.
-Each history entry retains its first 63 bytes, keeping the default reservation
-to 257 bytes.
+Each history entry retains its first 63 bytes. The four entries use 256 bytes
+at MEMLO, or a spare page in the second-level cache bank when one is active.
 
 Built-in command words and their traditional slash options are case-neutral.
-External command files, like every other native file, are looked up with exact
-case; the default cartridge files and examples use lowercase. In command
+Executable loading tries the exact EOSFS filename first, then a unique ASCII
+case-insensitive match. Other native file operations use exact names. The
+default cartridge files and examples use lowercase. In command
 syntax, square
 brackets mean optional text, `|` separates alternatives, and a word in
 lowercase such as `file` or `unit` stands for a value you supply. The options
@@ -131,6 +133,10 @@ and directory names are case-sensitive, and the keyboard starts in lowercase
 mode. The files shipped on `CAR:` use lowercase names. Built-in command words
 are not filenames and remain case-neutral. A semicolon separates entries in
 `$PATH` and `$MANPATH`.
+Program-facing read opens accept one case-insensitive match if no exact name
+exists. Two names differing only in case make that fallback ambiguous and
+return error 165. CIO also accepts `>` and backslash as path separators;
+SDX library `FOPEN` tries those separators after an exact EOSFS name miss.
 Commands can be redirected or piped where supported by the command processor;
 for example, `MAN DIR | LESS` views a manual page a screen at a time.
 
@@ -254,15 +260,16 @@ and `RMDIR` removes an empty directory. Check exact syntax with `MAN`.
 To run a program, enter its name. EOS searches `$PATH` and then the current
 directory. For a program in a specific location, give its path. `LOAD`
 loads without running; `X` provides additional load/run modes. Programs can
-be run directly from EOSFS or copied/imported from a foreign filesystem with
-a transient Toolkit utility.
+be run directly from a mounted EOSFS, SDFS, DOS 2 or MyDOS volume.
 
 ## 6. Disks and filesystems
 
-EOS mounts only EOSFS v2 volumes in the resident DSK: driver. SDFS, DOS 2 and
-MyDOS access belongs in transient Toolkit import/export/check tools. This
-keeps legacy directory parsers, 8.3 buffers and filesystem-specific state out
-of resident memory.
+DSK: mounts EOSFS v2, SDFS 2.0/2.1, Atari DOS 2.0S/2.5 and MyDOS volumes.
+The current drive's format is selected automatically. EOSFS keeps its exact
+case-sensitive names and native directory records; the foreign formats use
+their 8.3 names, directory records and allocation rules. Toolkit import,
+export and check commands remain available for explicit conversion and
+independent raw-sector validation.
 
 EOS looks at a disk again (for another disk in the drive) when a drive is
 used after more than a second without use; within a second of the last
@@ -318,7 +325,7 @@ cannot boot 512 byte sectors. See Building EOS for the host image command.
 ## 7. Devices, drivers, and memory
 
 `DEV` lists installed kernel devices; `MEM` reports memory use and selected
-memory mode. Core EOSFS DSK: and SIO support is built into EOS. Additional
+memory mode. Core DSK: filesystem and SIO support is built into EOS. Additional
 drivers and utilities are supplied in the cartridge or can be loaded from
 disk with `DEVICE` in `EOSSYS.SYS` / `CONFIG.SYS`.
 
@@ -327,9 +334,9 @@ disk with `DEVICE` in `EOSSYS.SYS` / `CONFIG.SYS`.
 `DEVICE name [parameters]` loads a `name.SYS` file from the normal program
 search locations, or activates an EOS built-in driver. The following list
 covers the EOS-supplied drivers and their parameters. Drivers not listed here
-may have their own documentation. The EOSFS disk path and SIO dispatch are
-resident kernel services. `DEVICE SIO /A` or `/C` can still select the OS SIO
-path; no foreign filesystem driver is resident.
+may have their own documentation. DSK: dispatches EOSFS, SDFS, DOS 2 and
+MyDOS from resident cartridge banks. `DEVICE SIO /A` or `/C` can still select
+the OS SIO path.
 
 | Driver | Syntax | Behavior and options |
 | --- | --- | --- |
@@ -406,8 +413,8 @@ man ls
 ## 9. Compatibility notes
 
 EOS is not a drop-in filesystem or shell replacement for SDX. It runs many
-SDX relocatable programs through documented compatible entry points. Disk format
-compatibility is provided by transient Toolkit programs, not resident mounts.
+SDX relocatable programs through documented compatible entry points. DSK:
+provides resident access to EOSFS, SDFS, Atari DOS 2 and MyDOS volumes.
 Compatibility does not mean every program's hardware
 assumptions or every third-party driver works on every Atari configuration.
 
@@ -736,7 +743,7 @@ device-specific error codes.
 
 | Symbol | Inputs and result |
 | --- | --- |
-| `FOPEN` | `FILE_P`; mode `$0778`, scan `$0779`, attr `$077A`; opens `file_id`. Low-nibble modes: `$04` read, `$08` create/write, `$09` append, `$0C` read/write update. Add `$10` for direct directory access: `$14` read entries, `$1C` read/write directory entries. `scan` low bits 0-3 require P/H/A/D attributes; corresponding high bits 4-7 exclude them. For create, `attr` sets P/H/A and bit `$40` requests a symbolic link. Failure uses `U_FAIL`. |
+| `FOPEN` | `FILE_P`; mode `$0778`, scan `$0779`, attr `$077A`; opens `file_id`. Low-nibble modes: `$04` read, `$08` create/write, `$09` append, `$0C` read/write update. Add `$10` for direct directory access: `$14` read entries, `$1C` read/write directory entries. `scan` low bits 0-3 require P/H/A/D attributes; corresponding high bits 4-7 exclude them. For create, `attr` sets P/H/A and bit `$40` requests a symbolic link. Read mode tries exact names first, then a unique ASCII case-insensitive match; `>` and backslash filespecs also retry as slash paths after an exact miss. Failure uses `U_FAIL`. |
 | `FCLOSE` | Closes current `file_id`; failure uses `U_FAIL`. |
 | `FCLOSEAL` | Closes files owned at current `SYSLEVEL` or deeper; returns X=0. |
 | `FCLEVEL` | A is the ownership level to assign to current `file_id`; `$FF` exempts it from `FCLOSEAL`. |
@@ -1968,10 +1975,10 @@ Syntax:
 
 Alias: REN
 
-Renames the matching files. Drive and path go with the old name only; both names are needed. Wildcards in the new name keep the characters of the old one. If the new name exists, error 151 is shown and nothing is renamed.
+Renames the matching files. Drive and path go with the old name only; both names are needed. On SDFS, DOS 2 and MyDOS, wildcards in the new 8.3 name keep characters of the old name. EOSFS requires an exact new name. If the new name exists, error 151 is shown and nothing is renamed.
 
 Examples:
- REN *.BAK *.DOC
+ REN D2:*.BAK *.DOC
  RENAME D2:AC*.* *.XX
 
 See also: RENDIR, COPY
@@ -2754,8 +2761,8 @@ Syntax:
  fsexport source Dn:
 
 Copies one EOSFS file into the root directory of an existing DOS2/MyDOS or
-SDFS disk. The destination is accessed through raw physical sectors and is
-never mounted by EOS.
+SDFS disk. This utility uses raw physical sectors even though DSK: can mount
+those formats for ordinary file access.
 
 Foreign names are uppercase 8.3. FSEXPORT prints the exact mapped destination
 name, including case loss, character replacement or shortening, before any
@@ -2898,6 +2905,38 @@ larger numbers wrap around.
 Examples:
  HEXDEC 255
  HEXDEC $1A2B3C
+```
+
+##### IDEFLSH
+
+```text
+IDEFLSH - install EOS in IDE Plus 2.0
+
+Syntax:
+ IDEFLSH [d:][path]EOSIDE.ROM
+
+Writes a 320 KiB EOS image to the first five 64 KiB sectors of the IDE Plus
+SDX flash chip. The upper flash sectors and the separate IDE Plus PBI BIOS
+are kept. It accepts the AMD Am29F040(B) chip.
+
+The program checks the image size, stages the first 28 banks in 14 free
+16 KiB extended-memory banks and checks that the remaining 12 banks are
+empty apart from the common reset tail. It then checks the IDE Plus bank
+latch, flash chip ID and protection status of all five sectors before
+erasing. Start EOS or SDX without a RAM disk.
+The Altirra tests use 576 KiB under SDX and EOS.
+
+After Y, keep power on until the machine restarts. If chip detection fails
+or a sector is protected, the flash is not erased. If an erase, write or
+verify error is shown, use
+the vendor SDX recovery path. Hardware flashing has been tested in Altirra;
+real hardware has not yet been verified. A test-only build in Altirra makes
+sector 2 report protected and confirms that the flasher refuses before
+erase with the whole flash unchanged. Altirra's IDE Plus storage write
+protect switch does not protect the separate SDX chip.
+
+EOSMAINT.atr and EOSIDE.atr contain IDEFLSH.COM and EOSIDE.ROM. The former
+is an EOSFS maintenance disk; the latter is SDX-readable.
 ```
 
 ##### INSTALL
@@ -3793,6 +3832,26 @@ free sectors).
 Testing this setup on your own machine: follow
 [EOS Hardware Test](HARDWARE_TEST.md), which lists each step and what the
 emulator showed.
+
+### IDE Plus 2.0 SDX slot
+
+`EOS_IDEPLUS.rom` is the raw 320 KiB EOS image for the IDE Plus's separate
+SDX flash chip. `EOSIDE.atr` is a SpartaDOS-readable installation disk with
+that image and `IDEFLSH.COM`. Boot the IDE Plus's existing SDX with the ATR
+on a serial drive and run `IDEFLSH D1:EOSIDE.ROM` from its prompt. The
+flasher needs 14 free 16 KiB extended-memory banks, so leave the RAM disk
+off. It validates the image, bank latch, flash ID and all five sector
+protection bits before erasing, then
+writes and verifies the first five 64 KiB flash sectors. The IDE Plus PBI
+BIOS is separate and remains unchanged. Keep the IDE Plus SDX module enabled
+to boot EOS after installation.
+
+Later updates can run from the installed EOS with `EOSMAINT.atr` in D1::
+`IDEFLSH EOSIDE.ROM`. Altirra tests cover both paths with the IDE Plus
+storage write protect control enabled. The switch protects storage and did
+not block SDX flashing in those tests. A test-only build simulates a protected
+SDX flash sector and confirms that the flasher refuses without erasing.
+Real hardware has not yet been verified.
 
 ### Other targets
 

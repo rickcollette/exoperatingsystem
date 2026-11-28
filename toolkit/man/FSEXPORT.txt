@@ -4,8 +4,8 @@ Syntax:
  fsexport source Dn:
 
 Copies one EOSFS file into the root directory of an existing DOS2/MyDOS or
-SDFS disk. The destination is accessed through raw physical sectors and is
-never mounted by EOS.
+SDFS disk. This utility uses raw physical sectors even though DSK: can mount
+those formats for ordinary file access.
 
 Foreign names are uppercase 8.3. FSEXPORT prints the exact mapped destination
 name, including case loss, character replacement or shortening, before any

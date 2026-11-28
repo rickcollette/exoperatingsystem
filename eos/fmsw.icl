@@ -138,15 +138,20 @@ fow_app cmp #$09
         sta fc_pos2,x
 fow_ok  jmp fo_ent
 
-* fow_ent: the FCB X remembers where its directory entry is (fs_dmap, fs_epos)
-fow_ent lda fs_dmap
-        sta fc_dmlo,x
+* fow_ent: save fs_dmap and fs_epos in the regular file's auxiliary record.
+fow_ent jsr fcb_aux
+        ldy #0
+        lda fs_dmap
+        sta (zp_t),y
+        iny
         lda fs_dmap+1
-        sta fc_dmhi,x
+        sta (zp_t),y
+        iny
         lda fs_epos
-        sta fc_eplo,x
+        sta (zp_t),y
+        iny
         lda fs_epos+1
-        sta fc_ephi,x
+        sta (zp_t),y
         rts
 
 * ent_pos: fs_epos = position of the entry the internal FCB just read
@@ -204,13 +209,18 @@ clwx
         lda fc_flg,x
         and #FL_EDIRTY
         beq clw1
-        lda fc_dmlo,x
+        jsr fcb_aux
+        ldy #0
+        lda (zp_t),y
         sta fs_dmap
-        lda fc_dmhi,x
+        iny
+        lda (zp_t),y
         sta fs_dmap+1
-        lda fc_eplo,x
+        iny
+        lda (zp_t),y
         sta fs_epos
-        lda fc_ephi,x
+        iny
+        lda (zp_t),y
         sta fs_epos+1
         lda fc_maplo,x
         sta cl_map
@@ -631,6 +641,7 @@ fbt_ret rts
 * scan_init: internal FCB on directory fs_dmap, the pattern from name
 scan_init lda #0
         sta fs_hits
+        sta fs_case
         lda #NFCB
         sta fs_fcb
         jsr open_dir
@@ -722,34 +733,42 @@ nt_err  tax
 ent_read jsr ent_seek
         bcs er_ret
         jmp dir_read
-ent_write ldx #EOS_DIRENT_SIZE-1 ; open_dir reads the header to fs_ent
-ew1     lda fs_ent,x
-        sta fs_ent2,x
-        dex
-        bpl ew1
-        jsr ent_seek
-        bcs er_ret
-        ldx #EOS_DIRENT_SIZE-1
-ew2     lda fs_ent2,x
-        sta fs_ent,x
-        dex
-        bpl ew2
-        lda #<fs_ent2
+* The length fields are in the first sector even on 128-byte media.
+* Read only those header bytes and keep the pending entry in fs_ent.
+ent_write lda #NFCB
+        sta fs_fcb
+        jsr open_dir_init
+        lda #<fs_header
         sta zp_q
-        lda #>fs_ent2
+        lda #>fs_header
+        sta zp_q+1
+        lda #FS_HDR_LEN
+        sta fs_cnt
+        lda #0
+        sta fs_cnt+1
+        jsr rd_core
+        bcs er_ret
+        lda fs_header+3
+        sta fc_len0+NFCB
+        lda fs_header+4
+        sta fc_len1+NFCB
+        lda fs_header+5
+        sta fc_len2+NFCB
+        jsr ent_position
+        lda #<fs_ent
+        sta zp_q
+        lda #>fs_ent
         sta zp_q+1
         lda #EOS_DIRENT_SIZE
         sta fs_cnt
         lda #0
         sta fs_cnt+1
-        jsr wr_core
-        bcs ew_ret
-ew_ret  rts
+        jmp wr_core
 ent_seek lda #NFCB
         sta fs_fcb
         jsr open_dir
         bcs er_ret
-        lda fs_epos
+ent_position lda fs_epos
         sta fc_pos0+NFCB
         lda fs_epos+1
         sta fc_pos1+NFCB
@@ -881,11 +900,11 @@ wc1     lda #$FF
         stx fs_alloc
         jcs wc_ret
         ldy fs_drv             ; fs_n = min(bytes left in the sector, fs_cnt)
+        sector_lo y
         sec
-        lda dv_szlo,y
         sbc fs_off
         sta fs_n
-        lda dv_szhi,y
+        lda dv_geom,y
         sbc fs_off+1
         sta fs_n+1
         lda fs_cnt
@@ -897,11 +916,11 @@ wc1     lda #$FF
         ora fs_off+1           ; it is written whole
         bne wcz
         ldy fs_drv
-        lda fs_n
-        cmp dv_szlo,y
+        sector_lo y
+        cmp fs_n
         bne wcz
         lda fs_n+1
-        cmp dv_szhi,y
+        cmp dv_geom,y
         bne wcz
         jsr farcall            ; whole: straight from the caller's buffer
         dta b(BK_EOSX),a(CARTLO+$24) ; when it is in main memory (EOSFS helper)
@@ -1009,7 +1028,7 @@ ns3     lda #$FF
         bmi ns5
         stx fs_x
         ldy fs_drv             ; the sector's pages (128 bytes: one)
-        ldx dv_szhi,y
+        ldx dv_geom,y
         bne ns3a
         inx
 ns3a    ldy #0
@@ -1098,10 +1117,14 @@ al_wrap ldx fs_drv
         lda dv_tothi,x
         sbc al_s+1
         bcc aw1
-        lda al_s               ; the last bitmap bit is sector nbits-1
-        cmp dv_bitslo,x
-        lda al_s+1
-        sbc dv_bitshi,x
+        lda al_s+1             ; the last bitmap bit is sector nbits-1
+        cmp dv_bitshi,x
+        bcc aw_ret
+        bne aw1
+        cmp #$FF               ; exact bounds have low byte 0
+        bne aw1
+        lda al_s               ; saturated bound has low byte $FF
+        cmp #$FF
         bcc aw_ret
 aw1     lda #1
         sta al_s
@@ -1140,7 +1163,9 @@ bitpos  lda al_s+1             ; byte index = al_s / 8
         ror @
         sta fs_t
         ldx fs_drv             ; bitmap sector = byte index >> shift,
-        lda dv_shf,x           ; offset = the rest
+        lda dv_geom,x          ; offset = the rest
+        clc
+        adc #7
         tax
         lda fs_t
         sta bp_off
@@ -1151,11 +1176,11 @@ bp1     lsr fs_t+1
         dex
         bne bp1
         ldx fs_drv
-        ldy dv_shf,x
-        lda bp_mlo-7,y
+        ldy dv_geom,x
+        lda bp_mlo,y
         and bp_off
         sta bp_off
-        lda bp_mhi-7,y
+        lda bp_mhi,y
         and bp_off+1
         sta bp_off+1
         clc
@@ -1204,11 +1229,11 @@ trim    stx fs_fcb
         sta tr_need+1
         lda fc_len2,x
         sta fs_l
-        lda dv_szlo,y          ; round up: + sector size - 1
+        sector_lo y            ; round up: + sector size - 1
         sec
         sbc #1
         sta fs_t
-        lda dv_szhi,y
+        lda dv_geom,y
         sbc #0
         sta fs_t+1
         clc
@@ -1220,7 +1245,10 @@ trim    stx fs_fcb
         sta tr_need+1
         bcc tm0
         inc fs_l
-tm0     ldx dv_shf,y           ; then shift
+tm0     lda dv_geom,y          ; then shift
+        clc
+        adc #7
+        tax
 tm1     lsr fs_l
         ror tr_need+1
         ror tr_need
