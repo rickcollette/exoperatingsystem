@@ -1,7 +1,7 @@
 ---
 title: "EOS: the Extendable Operating System"
 subtitle: "User manual, compatibility, hardware test, file system and benchmarks"
-date: "2026-11-28"
+date: "2026-11-30"
 documentclass: report
 toc: true
 toc-depth: 2
